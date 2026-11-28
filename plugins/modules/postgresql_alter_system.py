@@ -37,6 +37,15 @@ options:
     - Use V(_RESET) to run the C(ALTER SYSTEM RESET param) which will remove
       a corresponding entry from C(postgresql.auto.conf). Always returns C(changed=True).
     - For boolean parameters, pass the V("on") or V("off") string.
+    - An empty value is not supported for C(shared_preload_libraries), C(session_preload_libraries),
+      C(local_preload_libraries) and C(unix_socket_directories). PostgreSQL stores it as one element
+      with an empty name, so it fails to start or to accept new connections. Use V(_RESET) instead.
+      Other list parameters, such as C(search_path) or C(temp_tablespaces), accept an empty value.
+    - For list parameters with the GUC_LIST_QUOTE flag, separate the elements with commas.
+      Enclose an element that contains a comma in double quotes, for example V("a,b", c).
+      Text inside double quotes, spaces included, is kept as it is, and two double quotes
+      inside it stand for one.
+      Any other value is passed to PostgreSQL as one value, even if it contains commas.
     type: str
     required: true
 
@@ -179,10 +188,11 @@ restart_required:
   sample: true
 '''
 
+
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.common.text.converters import to_native
 from ansible_collections.community.postgresql.plugins.module_utils.database import \
-    check_input, pg_quote_name, pg_unquote_name
+    check_input, pg_quote_literal, pg_quote_name, pg_unquote_name
 from ansible_collections.community.postgresql.plugins.module_utils.postgres import (
     connect_to_db,
     ensure_required_libs,
@@ -239,10 +249,70 @@ def param_is_guc_list_quote(server_version, name):
     return False
 
 
-def param_guc_list_unquote(value):
-    # Unquote GUC_LIST_QUOTE parameter (each element can be quoted or not)
-    # Assume the parameter is GUC_LIST_QUOTE (check in param_is_guc_list_quote function)
-    return ', '.join([v.strip('" ') for v in value.split(',')])
+# Whitespace characters of the PostgreSQL SQL scanner (scanner_isspace()).
+# PostgreSQL 16 does not count the vertical tab; it is accepted here for all versions.
+GUC_LIST_SPACES = ' \t\n\r\f\v'
+
+
+def scan_guc_list(value):
+    """Split the value of a GUC_LIST_QUOTE parameter into (element, quoted) pairs.
+
+    Follows SplitGUCList() in PostgreSQL src/backend/utils/adt/varlena.c:
+    elements are separated by commas and whitespace around them is dropped.
+    An element enclosed in double quotes is taken literally, including commas
+    and whitespace, and two double quotes inside it stand for one.
+    Unlike PostgreSQL, an element without double quotes ends at the next comma,
+    so it can contain whitespace, and empty elements are dropped:
+    '', '""' and ', ,' all give an empty list.
+
+    Raises ValueError for a double quote that is not closed
+    or for text between a closing double quote and the next comma.
+    """
+    pairs = []
+    pos = 0
+    length = len(value)
+    while True:
+        while pos < length and value[pos] in GUC_LIST_SPACES:
+            pos += 1
+
+        if pos < length and value[pos] == '"':
+            parts = []
+            pos += 1
+            while True:
+                end = value.find('"', pos)
+                if end == -1:
+                    raise ValueError("a double quote is not closed")
+                parts.append(value[pos:end])
+                pos = end + 1
+                if value[pos:pos + 1] != '"':
+                    break
+                parts.append('"')
+                pos += 1
+            element = ''.join(parts)
+            quoted = True
+            while pos < length and value[pos] in GUC_LIST_SPACES:
+                pos += 1
+            if pos < length and value[pos] != ',':
+                raise ValueError("text follows a closing double quote")
+        else:
+            end = value.find(',', pos)
+            if end == -1:
+                end = length
+            element = value[pos:end].strip(GUC_LIST_SPACES)
+            quoted = False
+            pos = end
+
+        if element:
+            pairs.append((element, quoted))
+        if pos >= length:
+            return pairs
+        # Skip the comma
+        pos += 1
+
+
+def split_guc_list(value):
+    """Return the elements of a GUC_LIST_QUOTE parameter value (see scan_guc_list)."""
+    return [element for element, dummy in scan_guc_list(value)]
 
 
 def check_pg_version(module, pg_ver):
@@ -253,15 +323,47 @@ def check_pg_version(module, pg_ver):
         module.warn(msg)
 
 
+# ALTER SYSTEM SET stores an empty string for a GUC_LIST_QUOTE parameter as '""',
+# i.e. a list with one element whose name is empty. For these parameters PostgreSQL
+# then fails to start (shared_preload_libraries, unix_socket_directories) or to
+# accept new connections (session_preload_libraries, local_preload_libraries).
+# For the other GUC_LIST_QUOTE parameters the empty name matches nothing,
+# so '""' works as an empty list, e.g. search_path = '' for secure schema usage.
+PARAMETERS_EMPTY_LIST_UNSAFE = (
+    'local_preload_libraries',
+    'session_preload_libraries',
+    'shared_preload_libraries',
+    'unix_socket_directories',
+)
+
+
 def check_problematic_params(module, param, value):
-    # Due to a bug in PostgreSQL
-    if param == 'shared_preload_libraries' and value == '':
-        msg = ("Due to a PostgreSQL bug in resetting shared_preload_libraries "
-               "with ALTER SYSTEM SET, setting it as an empty string "
-               "is not supported by the module to avoid crashes. "
-               "Use `value: _RESET` instead. "
-               "If you think the bug has been fixed, please let us know.")
-        module.fail_json(msg=msg)
+    # The check runs before connecting, so it covers the parameters of all versions.
+    is_guc_list_quote = any(param in params for dummy, params in PARAMETERS_GUC_LIST_QUOTE)
+    if not is_guc_list_quote:
+        return
+
+    # ALTER SYSTEM rejects a line feed in any value. A carriage return or
+    # a line feed inside an element without double quotes, e.g. 'a\nb',
+    # most likely separates two elements, so the value is rejected
+    # instead of being stored as one element.
+    try:
+        pairs = scan_guc_list(value)
+        if any(not quoted and ('\n' in elem or '\r' in elem) for elem, quoted in pairs):
+            raise ValueError("an element without double quotes contains a line break; "
+                             "separate the elements with commas or enclose "
+                             "the element in double quotes")
+        is_empty = not pairs
+    except ValueError as e:
+        module.fail_json(msg="Cannot split the value of %s into list elements: %s." % (param, to_native(e)))
+    else:
+        if is_empty and param in PARAMETERS_EMPTY_LIST_UNSAFE:
+            msg = ("Due to a PostgreSQL bug in resetting %s "
+                   "with ALTER SYSTEM SET, setting it as an empty string "
+                   "is not supported by the module to avoid crashes. "
+                   "Use `value: _RESET` instead. "
+                   "If you think the bug has been fixed, please let us know." % param)
+            module.fail_json(msg=msg)
 
 # Andersson007 originally used ABC, but it turned out that
 # Python 2.7 does not support it. As of 2025-03-27 it's still
@@ -325,13 +427,17 @@ class ValueString():
 
         # It typically doesn't need normalization,
         # so accept it as is
-        self.normalized = self.__normalize(pg_ver, param_name, value)
+        self.normalized = self.__normalize(module, pg_ver, param_name, value)
 
-    def __normalize(self, pg_ver, param_name, value):
-        # Check parameter is GUC_LIST_QUOTE (done once as depend only on server version).
-        is_guc_list_quote = param_is_guc_list_quote(pg_ver, param_name)
-        if is_guc_list_quote:
-            return param_guc_list_unquote(value)
+    def __normalize(self, module, pg_ver, param_name, value):
+        # A list parameter is compared element by element, as PostgreSQL reads it:
+        # '"a, b", c' has two elements and 'a, b, c' has three.
+        if param_is_guc_list_quote(pg_ver, param_name):
+            try:
+                return tuple(split_guc_list(value))
+            except ValueError as e:
+                module.fail_json(msg="Cannot split the value of %s into list elements: %s. "
+                                     "Value: %r" % (param_name, to_native(e), value))
 
         return value
 
@@ -823,35 +929,23 @@ class PgParam():
         return res[0]["setting"]
 
     def __construct_alter_system_query(self, value):
-        if isinstance(value, str) and ',' in value and \
-                not self.name.endswith(('_command', '_prefix')) and \
-                not (self.pg_ver < 140000 and self.name == 'unix_socket_directories'):
-            # Issue https://github.com/ansible-collections/community.postgresql/issues/78
-            # Change value from 'one, two, three' -> "'one','two','three'"
-            # PR https://github.com/ansible-collections/community.postgresql/pull/400
-            # Parameter names ends with '_command' or '_prefix'
-            # can contains commas but they are not lists
-            # PR https://github.com/ansible-collections/community.postgresql/pull/521
-            # unix_socket_directories up to PostgreSQL 13 lacks GUC_LIST_INPUT and
-            # GUC_LIST_QUOTE options so it is a single value parameter
-            tmp = []
-            for elem in value.split(','):
-                if elem.strip()[0] == '"':
-                    # In case like search_path value "$user"
-                    # just append it w/o any modifications
-                    tmp.append(elem.strip())
-                else:
-                    tmp.append("'" + elem.strip() + "'")
-
-            query = "ALTER SYSTEM SET %s = %s" % (self.sql_name, ','.join(tmp))
+        if param_is_guc_list_quote(self.pg_ver, self.name):
+            # PostgreSQL quotes each element of these parameters as an identifier
+            # when it stores the value, so each element is a separate literal:
+            # 'one, "two"' -> 'one','two'. An empty list is passed as '',
+            # which PostgreSQL stores as '""'.
+            elements = split_guc_list(value) or ['']
+            sql_value = ','.join(pg_quote_literal(elem) for elem in elements)
 
         elif self.pg_ver >= 140000:
-            query = "ALTER SYSTEM SET %s = '%s'" % (self.sql_name, value)
+            # Any other value, including a list such as log_destination,
+            # is passed as one literal: PostgreSQL splits list values itself
+            sql_value = pg_quote_literal(value)
 
         else:
-            query = "ALTER SYSTEM SET %s = %s" % (self.sql_name, value)
+            sql_value = value
 
-        return query
+        return "ALTER SYSTEM SET %s = %s" % (self.sql_name, sql_value)
 
     def __check_param_context(self, context):
         if context == "internal":

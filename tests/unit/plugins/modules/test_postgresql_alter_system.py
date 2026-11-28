@@ -16,6 +16,8 @@ from ansible_collections.community.postgresql.plugins.modules.postgresql_alter_s
     normalize_bool_val,
     param_is_guc_list_quote,
     PgParam,
+    scan_guc_list,
+    split_guc_list,
     str_contains_float,
     to_float,
     to_int,
@@ -195,19 +197,57 @@ def test_check_pg_version(m_ansible_module, _input, warn_msg):
     assert m_ansible_module.warn_msg == warn_msg
 
 
+EMPTY_LIST_ERR = ('Due to a PostgreSQL bug in resetting %s '
+                  'with ALTER SYSTEM SET, setting it as an empty string '
+                  'is not supported by the module to avoid crashes. '
+                  'Use `value: _RESET` instead. '
+                  'If you think the bug has been fixed, please let us know.')
+
+
 @pytest.mark.parametrize('param_input,value_input,err_msg', [
     ('work_mem', '1024', None),
+    ('log_destination', '', None),
     ('shared_preload_libraries', 'pg_stat_statements', None),
-    ('shared_preload_libraries', '', 'Due to a PostgreSQL bug in resetting shared_preload_libraries '
-                                     'with ALTER SYSTEM SET, setting it as an empty string '
-                                     'is not supported by the module to avoid crashes. '
-                                     'Use `value: _RESET` instead. '
-                                     'If you think the bug has been fixed, please let us know.'),
+    ('shared_preload_libraries', '', EMPTY_LIST_ERR % 'shared_preload_libraries'),
+    ('session_preload_libraries', '', EMPTY_LIST_ERR % 'session_preload_libraries'),
+    ('local_preload_libraries', ' ', EMPTY_LIST_ERR % 'local_preload_libraries'),
+    ('shared_preload_libraries', '""', EMPTY_LIST_ERR % 'shared_preload_libraries'),
+    ('unix_socket_directories', '', EMPTY_LIST_ERR % 'unix_socket_directories'),
+    # For the other list params an empty list is valid
+    ('search_path', ', ,', None),
+    ('search_path', '', None),
+    ('search_path', '""', None),
+    ('temp_tablespaces', '', None),
+    ('output_plugin_libraries', '', None),
+    ('oauth_validator_libraries', '', None),
 ]
 )
 def test_check_problematic_params(m_ansible_module, param_input, value_input, err_msg):
     check_problematic_params(m_ansible_module, param_input, value_input)
     assert m_ansible_module.err_msg == err_msg
+
+
+@pytest.mark.parametrize('param_input,value_input', [
+    ('search_path', 'a\nb'),
+    ('search_path', 'a\rb'),
+    ('shared_preload_libraries', 'a,b\nc'),
+    ('search_path', '"a, public'),
+    ('search_path', '"a"b, public'),
+]
+)
+def test_check_problematic_params_invalid_list(m_ansible_module, param_input, value_input):
+    check_problematic_params(m_ansible_module, param_input, value_input)
+    assert m_ansible_module.err_msg.startswith('Cannot split the value of %s into list elements: ' % param_input)
+
+
+@pytest.mark.parametrize('param_input,value_input', [
+    ('search_path', '"a\rb"'),
+    ('work_mem', 'a\nb'),
+]
+)
+def test_check_problematic_params_line_break_ok(m_ansible_module, param_input, value_input):
+    check_problematic_params(m_ansible_module, param_input, value_input)
+    assert m_ansible_module.err_msg is None
 
 
 @pytest.mark.parametrize('_input,expected', [
@@ -454,32 +494,102 @@ def test_value_time_fail(m_ansible_module, value):
 
 
 @pytest.mark.parametrize('param_name,value,expected_normalized', [
-    ('local_preload_libraries', 'value1', 'value1'),
-    ('local_preload_libraries', 'value1,value2,value3', 'value1, value2, value3'),
-    ('local_preload_libraries', '"value1", "value2", "value3"', 'value1, value2, value3'),
-    ('search_path', 'value1', 'value1'),
-    ('search_path', 'value1,value2,value3', 'value1, value2, value3'),
-    ('search_path', '"value1", "value2", "value3"', 'value1, value2, value3'),
-    ('session_preload_libraries', 'value1', 'value1'),
-    ('session_preload_libraries', 'value1,value2,value3', 'value1, value2, value3'),
-    ('session_preload_libraries', '"value1", "value2", "value3"', 'value1, value2, value3'),
-    ('shared_preload_libraries', 'value1', 'value1'),
-    ('shared_preload_libraries', 'value1,value2,value3', 'value1, value2, value3'),
-    ('shared_preload_libraries', '"value1", "value2", "value3"', 'value1, value2, value3'),
-    ('temp_tablespaces', 'value1', 'value1'),
-    ('temp_tablespaces', 'value1,value2,value3', 'value1, value2, value3'),
-    ('temp_tablespaces', '"value1", "value2", "value3"', 'value1, value2, value3'),
-    ('unix_socket_directories', 'value1', 'value1'),
-    ('unix_socket_directories', 'value1,value2,value3', 'value1, value2, value3'),
-    ('unix_socket_directories', '"value1", "value2", "value3"', 'value1, value2, value3'),
-    ('output_plugin_libraries', 'value1,value2,value3', 'value1, value2, value3'),
-    ('output_plugin_libraries', '"value1", "value2", "value3"', 'value1, value2, value3'),
+    ('local_preload_libraries', 'value1', ('value1',)),
+    ('local_preload_libraries', 'value1,value2,value3', ('value1', 'value2', 'value3')),
+    ('local_preload_libraries', '"value1", "value2", "value3"', ('value1', 'value2', 'value3')),
+    ('search_path', 'value1', ('value1',)),
+    ('search_path', 'value1,value2,value3', ('value1', 'value2', 'value3')),
+    ('search_path', '"value1", "value2", "value3"', ('value1', 'value2', 'value3')),
+    ('session_preload_libraries', 'value1', ('value1',)),
+    ('session_preload_libraries', 'value1,value2,value3', ('value1', 'value2', 'value3')),
+    ('session_preload_libraries', '"value1", "value2", "value3"', ('value1', 'value2', 'value3')),
+    ('shared_preload_libraries', 'value1', ('value1',)),
+    ('shared_preload_libraries', 'value1,value2,value3', ('value1', 'value2', 'value3')),
+    ('shared_preload_libraries', '"value1", "value2", "value3"', ('value1', 'value2', 'value3')),
+    ('temp_tablespaces', 'value1', ('value1',)),
+    ('temp_tablespaces', 'value1,value2,value3', ('value1', 'value2', 'value3')),
+    ('temp_tablespaces', '"value1", "value2", "value3"', ('value1', 'value2', 'value3')),
+    ('unix_socket_directories', 'value1', ('value1',)),
+    ('unix_socket_directories', 'value1,value2,value3', ('value1', 'value2', 'value3')),
+    ('unix_socket_directories', '"value1", "value2", "value3"', ('value1', 'value2', 'value3')),
+    ('output_plugin_libraries', 'value1,value2,value3', ('value1', 'value2', 'value3')),
+    ('output_plugin_libraries', '"value1", "value2", "value3"', ('value1', 'value2', 'value3')),
+    # Elements keep their boundaries and the text inside double quotes
+    ('search_path', '"a, b", public', ('a, b', 'public')),
+    ('search_path', 'a, b, public', ('a', 'b', 'public')),
+    ('search_path', '" sales ", public', (' sales ', 'public')),
+    # An empty list, as PostgreSQL shows it after ALTER SYSTEM SET search_path = ''
+    ('search_path', '""', ()),
+    # A value read from postgresql.conf, with a carriage return after the comma
+    ('search_path', 'a,\rb', ('a', 'b')),
     ('param', 'value', 'value'),
 ]
 )
 def test_value_string(m_ansible_module, param_name, value, expected_normalized):
     obj = ValueString(m_ansible_module, param_name, value, None, 140000)
     assert obj.normalized == expected_normalized
+
+
+@pytest.mark.parametrize('value,expected', [
+    ('', []),
+    (',', []),
+    (' , ,', []),
+    ('a', ['a']),
+    ('a,b', ['a', 'b']),
+    (' a , b ', ['a', 'b']),
+    ('a,,b,', ['a', 'b']),
+    ('"$user", public', ['$user', 'public']),
+    ('"a,b", c', ['a,b', 'c']),
+    ('"we""ird"', ['we"ird']),
+    ('" sales ", public', [' sales ', 'public']),
+    ('"a, b", public', ['a, b', 'public']),
+    ('"", a', ['a']),
+    ('"a" , b', ['a', 'b']),
+    ('my schema, public', ['my schema', 'public']),
+    ('a"b, c', ['a"b', 'c']),
+    ('a,\rb', ['a', 'b']),
+    ('\t\n a \f\v, b\r\n', ['a', 'b']),
+]
+)
+def test_split_guc_list(value, expected):
+    assert split_guc_list(value) == expected
+
+
+def test_scan_guc_list():
+    assert scan_guc_list('"a", b') == [('a', True), ('b', False)]
+
+
+@pytest.mark.parametrize('value,err_msg', [
+    ('"a', 'a double quote is not closed'),
+    ('"a"", b', 'a double quote is not closed'),
+    ('"a"b, c', 'text follows a closing double quote'),
+    ('"a" "b"', 'text follows a closing double quote'),
+]
+)
+def test_split_guc_list_fail(value, err_msg):
+    with pytest.raises(ValueError, match=err_msg):
+        split_guc_list(value)
+
+
+def test_value_string_fail(m_ansible_module):
+    ValueString(m_ansible_module, 'search_path', '"a', None, 140000)
+    assert m_ansible_module.err_msg.startswith('Cannot split the value of search_path into list elements: '
+                                               'a double quote is not closed')
+
+
+@pytest.mark.parametrize('current,desired,changed', [
+    ('a, b, public', '"a, b", public', True),
+    ('"a, b", public', '"a, b", public', False),
+    ('" sales ", public', '" sales ", public', False),
+    ('" sales ", public', 'sales, public', True),
+    ('"$user", public', '$user,public', False),
+    ('""', '', False),
+]
+)
+def test_value_string_list_compare(m_ansible_module, current, desired, changed):
+    current_value = ValueString(m_ansible_module, 'search_path', current, None, 140000)
+    desired_value = ValueString(m_ansible_module, 'search_path', desired, None, 140000)
+    assert (current_value.normalized != desired_value.normalized) is changed
 
 
 @pytest.mark.parametrize('pg_ver,name,expected', [
@@ -516,7 +626,21 @@ def m_pg_cursor(mocker, monkeypatch):
      '"shared_preload_libraries"', "'pg_stat_statements','pgcrypto'", 140000),
     ('pg_stat_statements.track', 'all', '"pg_stat_statements"."track"', "'all'", 140000),
     ('online_analyze.verbose', 'on', '"online_analyze"."verbose"', "'on'", 140000),
-    ('online_analyze.something', 'a, b', '"online_analyze"."something"', "'a','b'", 140000),
+    # Only GUC_LIST_QUOTE parameters are split into one literal per element
+    ('online_analyze.something', 'a, b', '"online_analyze"."something"', "'a, b'", 140000),
+    ('log_destination', 'stderr,csvlog', '"log_destination"', "'stderr,csvlog'", 140000),
+    ('TimeZone', 'EST5EDT,M3.2.0,M11.1.0', '"TimeZone"', "'EST5EDT,M3.2.0,M11.1.0'", 140000),
+    ('primary_conninfo', 'host=a,b port=5432', '"primary_conninfo"', "'host=a,b port=5432'", 140000),
+    ('ssl_ciphers', 'ECDHE-RSA-AES128-GCM-SHA256, ECDHE-RSA-AES256-GCM-SHA384', '"ssl_ciphers"',
+     "'ECDHE-RSA-AES128-GCM-SHA256, ECDHE-RSA-AES256-GCM-SHA384'", 140000),
+    ('search_path', '"$user", public', '"search_path"', "'$user','public'", 140000),
+    ('search_path', 'public,', '"search_path"', "'public'", 140000),
+    ('search_path', '"a,b", c', '"search_path"', "'a,b','c'", 140000),
+    ('search_path', '" sales ", public', '"search_path"', "' sales ','public'", 140000),
+    ('search_path', "o'brien", '"search_path"', "'o''brien'", 140000),
+    # Quotes and backslashes are escaped
+    ('archive_command', "cp %p '/arch/%f'", '"archive_command"', "'cp %p ''/arch/%f'''", 140000),
+    ('archive_command', 'copy %p C:\\arch\\%f', '"archive_command"', "E'copy %p C:\\\\arch\\\\%f'", 140000),
     ('Custom.SUBSYSTEM.option', 'on', '"Custom"."SUBSYSTEM"."option"', "'on'", 140000),
     ('online_analyze.verbose', 'on', '"online_analyze"."verbose"', 'on', 130000),
 ])
@@ -590,7 +714,7 @@ def test_pg_param_set_pending_restart_no_access(m_ansible_module, m_pg_cursor):
     m_pg_cursor.fetchall.side_effect = [[dict(PENDING_ATTRS)], Exception('permission denied')]
     param = PgParam(m_ansible_module, m_pg_cursor, 'shared_preload_libraries', 140000)
 
-    assert param.init_value.normalized == ''
+    assert param.init_value.normalized == ()
     assert param.set('pg_stat_statements') is True
 
 
@@ -672,7 +796,9 @@ def test_main_quoted_and_unquoted_names(mocker, m_pg_cursor, name, logical_name,
     assert module.exit_json.call_args.kwargs['changed'] is True
 
 
-@pytest.mark.parametrize('name', ['shared_preload_libraries', '"shared_preload_libraries"'])
+@pytest.mark.parametrize('name', [
+    'shared_preload_libraries', '"shared_preload_libraries"', 'session_preload_libraries', 'unix_socket_directories',
+])
 def test_main_quoted_name_cannot_bypass_problematic_param_check(mocker, name):
     module = mocker.MagicMock()
     module.params = dict(param=name, value='', session_role=None, trust_input=True)
@@ -686,6 +812,39 @@ def test_main_quoted_name_cannot_bypass_problematic_param_check(mocker, name):
     module.fail_json.assert_called_once()
     assert 'Use `value: _RESET` instead.' in module.fail_json.call_args.kwargs['msg']
     ensure_libs.assert_not_called()
+
+
+@pytest.mark.parametrize('param,value,current,changed', [
+    ('search_path', '', '"$user", public', True),
+    ('search_path', '""', '"$user", public', True),
+    ('temp_tablespaces', ', ,', 'ts1', True),
+    # PostgreSQL stores an empty list as '""'
+    ('search_path', '', '""', False),
+    ('temp_tablespaces', '""', '""', False),
+])
+def test_main_empty_list(mocker, m_pg_cursor, param, value, current, changed):
+    module = mocker.MagicMock()
+    module.params = dict(param=param, value=value, session_role=None, trust_input=True)
+    module.check_mode = True
+    mocker.patch.object(postgresql_alter_system, 'AnsibleModule', return_value=module)
+    mocker.patch.object(postgresql_alter_system, 'ensure_required_libs')
+    mocker.patch.object(postgresql_alter_system, 'get_conn_params', return_value={})
+    mocker.patch.object(postgresql_alter_system, 'pg_cursor_args', {})
+    connection = mocker.MagicMock()
+    connection.cursor.return_value = m_pg_cursor
+    mocker.patch.object(postgresql_alter_system, 'connect_to_db', return_value=(connection, None))
+    mocker.patch.object(postgresql_alter_system, 'get_server_version', return_value=180000)
+    m_pg_cursor.fetchall.return_value = [dict(
+        setting=current, reset_val=current, unit=None, context='user', vartype='string', enumvals=None,
+        boot_val='', min_val=None, max_val=None, pending_restart=False, source='configuration file',
+    )]
+
+    postgresql_alter_system.main()
+
+    module.fail_json.assert_not_called()
+    assert module.exit_json.call_args.kwargs['changed'] is changed
+    queries = ['ALTER SYSTEM SET "%s" = \'\'' % param, 'SELECT pg_reload_conf()'] if changed else []
+    assert postgresql_alter_system.executed_queries == queries
 
 
 # work_mem set to 64MB with ALTER ROLE ... SET for the role the module connects as
