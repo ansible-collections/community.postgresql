@@ -85,6 +85,10 @@ attributes:
         C(pg_catalog.pg_file_settings), or against the default value if there is none.
         If the session cannot read C(pg_catalog.pg_file_settings), the module warns and
         uses the value C(pg_catalog.pg_settings) shows.
+      - While C(archive_mode) is off, C(pg_catalog.pg_settings) shows C(archive_command)
+        as C((disabled\)). The module then uses the value the server applies, from the
+        configuration files or the command line (C(reset_val)), both to compare it with the
+        desired value and in the returned C(diff).
 
 seealso:
 - module: community.postgresql.postgresql_info
@@ -772,7 +776,7 @@ class PgParam():
         return True
 
     def get_attrs(self):
-        query = ("SELECT setting, unit, context, vartype, enumvals, "
+        query = ("SELECT setting, reset_val, unit, context, vartype, enumvals, "
                  "boot_val, min_val, max_val, pending_restart, source "
                  "FROM pg_catalog.pg_settings where name = %s")
         res = self.__exec_sql(query, (self.name,))
@@ -782,7 +786,15 @@ class PgParam():
         if not res:
             self.module.fail_json(msg="Parameter %s does not exist" % self.name)
 
-        return res[0]
+        attrs = dict(res[0])
+        reset_val = attrs.pop("reset_val")
+        if self.name == "archive_command" and attrs["setting"] == "(disabled)":
+            # While archive_mode is off, pg_settings shows "(disabled)" instead of the value.
+            # reset_val holds the value the server uses, from the configuration files or the
+            # command line, so it is compared with the desired value and reported in diff.
+            attrs["setting"] = reset_val
+
+        return attrs
 
     def get_pending_value(self):
         # The last entry in the configuration files wins.
