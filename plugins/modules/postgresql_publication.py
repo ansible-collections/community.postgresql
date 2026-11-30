@@ -207,6 +207,13 @@ EXAMPLES = r'''
       publish_via_partition_root: true
 
 - name: >
+    Create publication "acme", publishing stored generated columns
+  community.postgresql.postgresql_publication:
+    name: acme
+    parameters:
+      publish_generated_columns: stored
+
+- name: >
     Assuming publication "acme" exists and there are targeted
     tables "prices" and "vehicles", add table "stores" to the publication
   community.postgresql.postgresql_publication:
@@ -257,7 +264,7 @@ parameters:
   description: Publication parameters at the end of runtime.
   returned: if publication exists
   type: dict
-  sample: {'publish': {'insert': false, 'delete': false, 'update': true}, 'publish_via_partition_root': false}
+  sample: {'publish': {'insert': false, 'delete': false, 'update': true}, 'publish_via_partition_root': false, 'publish_generated_columns': 'none'}
 '''
 
 
@@ -456,6 +463,13 @@ class PgPublication():
             self.attrs['parameters']['publish']['truncate'] = pub_info.get('pubtruncate')
         if 'pubviaroot' in pub_info:
             self.attrs['parameters']['publish_via_partition_root'] = pub_info.get('pubviaroot')
+        if 'pubgencols' in pub_info:
+            pub_generated_columns = pub_info['pubgencols']
+            # We keep the raw value when it is not one of the expected values
+            self.attrs['parameters']['publish_generated_columns'] = {
+                'n': 'none',
+                's': 'stored',
+            }.get(pub_generated_columns, pub_generated_columns)
 
         # If alltables flag is False, get the list of targeted tables:
         if not pub_info.get('puballtables'):
@@ -716,25 +730,25 @@ class PgPublication():
         Returns:
             Dict with publication information if successful, False otherwise.
         """
-        # Check pg_publication.pubtruncate exists (supported from PostgreSQL 11):
-        pgtrunc_sup = exec_sql(self, ("SELECT 1 FROM information_schema.columns "
-                                      "WHERE table_name = 'pg_publication' "
-                                      "AND column_name = 'pubtruncate'"), add_to_executed=False)
-        pgtrunc_col = ", p.pubtruncate" if pgtrunc_sup else ""
-
-        # Check pg_publication.pubviaroot exists (supported from PostgreSQL 13):
-        pgpubviaroot_sup = exec_sql(self, ("SELECT 1 FROM information_schema.columns "
-                                           "WHERE table_name = 'pg_publication' "
-                                           "AND column_name = 'pubviaroot'"), add_to_executed=False)
-        pgtrunc_col += ", " if pgpubviaroot_sup else ""
-        pgpubviaroot_col = "p.pubviaroot" if pgpubviaroot_sup else ""
+        pub_columns = []
+        # pubtruncate, pubviaroot and pubgencols columns are supported since PostgreSQL 11, 13 and 18 respectively
+        for column in ('pubtruncate', 'pubviaroot', 'pubgencols'):
+            column_supported = exec_sql(
+                self,
+                ("SELECT 1 FROM information_schema.columns "
+                 "WHERE table_name = 'pg_publication' AND column_name = '%s'" % column),
+                add_to_executed=False,
+            )
+            if column_supported:
+                pub_columns.append("p.%s" % column)
 
         query = ("SELECT obj_description(p.oid, 'pg_publication') AS comment, "
                  "r.rolname AS pubowner, p.puballtables, p.pubinsert, "
-                 "p.pubupdate , p.pubdelete {}{} FROM pg_publication AS p "
+                 "p.pubupdate , p.pubdelete{} FROM pg_publication AS p "
                  "JOIN pg_catalog.pg_roles AS r "
                  "ON p.pubowner = r.oid "
-                 "WHERE p.pubname = %(pname)s").format(pgtrunc_col, pgpubviaroot_col)
+                 "WHERE p.pubname = %(pname)s").format(
+                     (", " + ", ".join(pub_columns)) if pub_columns else "")
 
         result = exec_sql(self, query, query_params={'pname': self.name}, add_to_executed=False)
         if result:
@@ -1081,6 +1095,8 @@ def main():
         module.fail_json(msg="Publication of columns is supported by PostgreSQL 15 or greater")
     if rowfilters is not None and pg_srv_ver < 150000:
         module.fail_json(msg="Row filtering is supported by PostgreSQL 15 or greater")
+    if params and 'publish_generated_columns' in params and pg_srv_ver < 180000:
+        module.fail_json(msg="publish_generated_columns is supported by PostgreSQL 18 or greater")
     # Nothing was changed by default:
     changed = False
 
