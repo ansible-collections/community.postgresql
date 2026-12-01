@@ -214,6 +214,20 @@ EXAMPLES = r'''
       publish_generated_columns: stored
 
 - name: >
+    Create publication "acme" without publishing stored generated columns
+  community.postgresql.postgresql_publication:
+    name: acme
+    parameters:
+      publish_generated_columns: none
+
+- name: >
+    Set publish_generated_columns to null, which is equivalent to 'none'
+  community.postgresql.postgresql_publication:
+    name: acme
+    parameters:
+      publish_generated_columns: null
+
+- name: >
     Assuming publication "acme" exists and there are targeted
     tables "prices" and "vehicles", add table "stores" to the publication
   community.postgresql.postgresql_publication:
@@ -546,6 +560,8 @@ class PgPublication():
             params_list = []
             # Make list ["param = 'value'", ...] from params dict:
             for (key, val) in params.items():
+                if key == 'publish_generated_columns' and val is None:
+                    val = 'none'
                 params_list.append("%s = '%s'" % (key, val))
 
             # Add the list to query_fragments:
@@ -685,6 +701,14 @@ class PgPublication():
                         # We use Ansible's boolean() function to correctly parse all supported boolean formats for the provided value.
                         if self.attrs['parameters'][key] != boolean(val):
                             changed = self.__pub_set_param(key, val, check_mode=check_mode)
+
+                    elif key == 'publish_generated_columns':
+                        # PostgreSQL 18+ introduces the 'publish_generated_columns' optional parameter.
+                        # We normalize the value to lowercase for comparison, as Postgres stores it in lowercase.
+                        normalized_val = val.lower() if val is not None else 'none'
+                        if self.attrs['parameters'][key] != normalized_val:
+                            changed = self.__pub_set_param(
+                                key, val if val is not None else normalized_val, check_mode=check_mode)
 
                     # Default behavior for other cases:
                     elif self.attrs['parameters'][key] != val:
