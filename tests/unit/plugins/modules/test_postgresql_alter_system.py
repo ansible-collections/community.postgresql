@@ -501,7 +501,7 @@ def test_param_is_guc_list_quote(pg_ver, name, expected):
 def m_pg_cursor(mocker, monkeypatch):
     cursor = mocker.MagicMock()
     cursor.fetchall.return_value = [{
-        'setting': 'off', 'unit': None, 'context': 'user', 'vartype': 'string',
+        'setting': 'off', 'reset_val': 'off', 'unit': None, 'context': 'user', 'vartype': 'string',
         'pending_restart': False, 'source': 'default',
     }]
     monkeypatch.setattr(postgresql_alter_system, 'executed_queries', [])
@@ -555,7 +555,7 @@ def test_pg_param_reset(m_ansible_module, m_pg_cursor, name, sql_name, check_mod
 
 
 PENDING_ATTRS = {
-    'setting': '', 'unit': None, 'context': 'postmaster', 'vartype': 'string',
+    'setting': '', 'reset_val': '', 'unit': None, 'context': 'postmaster', 'vartype': 'string',
     'pending_restart': True, 'source': 'default',
 }
 
@@ -624,7 +624,7 @@ def test_pg_param_unknown_name_fails_before_alter_system(mocker, m_pg_cursor, na
 
     module.fail_json.assert_called_once_with(msg='Parameter %s does not exist' % name)
     m_pg_cursor.execute.assert_called_once_with(
-        'SELECT setting, unit, context, vartype, enumvals, '
+        'SELECT setting, reset_val, unit, context, vartype, enumvals, '
         'boot_val, min_val, max_val, pending_restart, source '
         'FROM pg_catalog.pg_settings where name = %s', (name,))
     assert postgresql_alter_system.executed_queries == []
@@ -651,7 +651,7 @@ def test_main_quoted_and_unquoted_names(mocker, m_pg_cursor, name, logical_name,
     mocker.patch.object(postgresql_alter_system, 'get_server_version', return_value=140000)
     check_input = mocker.spy(postgresql_alter_system, 'check_input')
     m_pg_cursor.fetchall.return_value = [dict(
-        setting='off', unit=None, context='user', vartype='bool', enumvals=None,
+        setting='off', reset_val='off', unit=None, context='user', vartype='bool', enumvals=None,
         boot_val='off', min_val=None, max_val=None, pending_restart=False, source='default',
     )]
 
@@ -690,7 +690,7 @@ def test_main_quoted_name_cannot_bypass_problematic_param_check(mocker, name):
 
 # work_mem set to 64MB with ALTER ROLE ... SET for the role the module connects as
 SESSION_ATTRS = {
-    'setting': '65536', 'unit': 'kB', 'context': 'user', 'vartype': 'integer',
+    'setting': '65536', 'reset_val': '65536', 'unit': 'kB', 'context': 'user', 'vartype': 'integer',
     'boot_val': '4096', 'pending_restart': False, 'source': 'user',
 }
 
@@ -734,3 +734,45 @@ def test_pg_param_server_value_does_not_read_file_settings(m_ansible_module, m_p
 
     m_pg_cursor.execute.assert_called_once()
     assert m_ansible_module.warn_msg is None
+
+
+# pg_settings shows archive_command as "(disabled)" while archive_mode is off;
+# reset_val holds the value from the configuration files or the command line
+ARCHIVE_DISABLED_ATTRS = {
+    'setting': '(disabled)', 'reset_val': 'cp %p /arch/%f', 'unit': None, 'context': 'sighup',
+    'vartype': 'string', 'boot_val': '', 'pending_restart': False, 'source': 'configuration file',
+}
+
+
+@pytest.mark.parametrize('source', ['configuration file', 'command line'])
+def test_pg_param_archive_command_disabled_uses_reset_val(m_ansible_module, m_pg_cursor, source):
+    m_pg_cursor.fetchall.return_value = [dict(ARCHIVE_DISABLED_ATTRS, source=source)]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'archive_command', 140000)
+
+    m_pg_cursor.execute.assert_called_once()
+    assert param.attrs['setting'] == 'cp %p /arch/%f'
+    assert 'reset_val' not in param.attrs
+    assert param.set('cp %p /arch/%f') is False
+    assert param.set('cp %p /other/%f') is True
+
+
+def test_pg_param_archive_command_disabled_default(m_ansible_module, m_pg_cursor):
+    m_pg_cursor.fetchall.return_value = [dict(ARCHIVE_DISABLED_ATTRS, reset_val='', source='default')]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'archive_command', 140000)
+
+    assert param.attrs['setting'] == ''
+    assert param.init_value.normalized == ''
+
+
+def test_pg_param_archive_command_enabled_keeps_setting(m_ansible_module, m_pg_cursor):
+    m_pg_cursor.fetchall.return_value = [dict(ARCHIVE_DISABLED_ATTRS, setting='cp %p /now/%f')]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'archive_command', 140000)
+
+    assert param.attrs['setting'] == 'cp %p /now/%f'
+
+
+def test_pg_param_disabled_text_of_another_param_is_kept(m_ansible_module, m_pg_cursor):
+    m_pg_cursor.fetchall.return_value = [dict(ARCHIVE_DISABLED_ATTRS, reset_val='x')]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'restore_command', 140000)
+
+    assert param.attrs['setting'] == '(disabled)'
