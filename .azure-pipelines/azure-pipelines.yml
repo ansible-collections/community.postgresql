@@ -207,8 +207,8 @@ stages:
         parameters:
           testFormat: devel/{0}/1
           targets:
-            - name: RHEL 9.8
-              test: rhel/9.8
+            - name: RHEL 9.7
+              test: rhel/9.7
 
   - stage: Remote_2_22
     displayName: Remote 2.22
