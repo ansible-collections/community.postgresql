@@ -199,17 +199,6 @@ stages:
               test: ubuntu2204
 
 ## Remote
-  - stage: Remote_devel
-    displayName: Remote devel
-    dependsOn: []
-    jobs:
-      - template: templates/matrix.yml
-        parameters:
-          testFormat: devel/{0}/1
-          targets:
-            - name: RHEL 9.7
-              test: rhel/9.7
-
   - stage: Remote_2_22
     displayName: Remote 2.22
     dependsOn: []
@@ -269,7 +258,6 @@ stages:
       - Docker_2_21
       - Docker_2_20
       - Docker_2_19
-      - Remote_devel
       - Remote_2_22
       - Remote_2_21
       - Remote_2_20
