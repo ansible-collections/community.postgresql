@@ -121,7 +121,6 @@ Our AZP CI includes testing with the following docker images / PostgreSQL versio
 | Fedora 39    |           2.9.6 |               15   |
 | Ubuntu 22.04 |           3.1.9 |               16   |
 | Fedora 40-42 |           2.9.9 |               16   |
-| RHEL 10      |           2.9.9 |               16   |
 | Ubuntu 24.04 |           3.2.2 |               17   |
 | Ubuntu 26.04 |           3.2.2 |               18   |
 | Fedora 43-45 |       2.9.10-12 |               18   |
