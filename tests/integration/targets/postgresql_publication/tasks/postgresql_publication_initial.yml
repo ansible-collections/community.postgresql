@@ -467,6 +467,21 @@
       - result.parameters.publish_generated_columns == 'none'
     when: postgres_version_resp.stdout is version('18', '>=')
 
+  - name: postgresql_publication - set publish_generated_columns to null idempotently
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: null
+
+  - assert:
+      that:
+      - result is not changed
+      - result.parameters.publish_generated_columns == 'none'
+    when: postgres_version_resp.stdout is version('18', '>=')    
+
   - name: postgresql_publication - drop publication before testing stored generated columns
     when: postgres_version_resp.stdout is version('18', '>=')
     <<: *task_parameters
