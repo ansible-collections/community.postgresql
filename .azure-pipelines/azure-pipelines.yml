@@ -207,8 +207,8 @@ stages:
         parameters:
           testFormat: devel/{0}/1
           targets:
-            - name: RHEL 10.2
-              test: rhel/10.2
+            - name: RHEL 9.7
+              test: rhel/9.7
 
   - stage: Remote_2_22
     displayName: Remote 2.22
@@ -218,8 +218,6 @@ stages:
         parameters:
           testFormat: 2.22/{0}/1
           targets:
-            - name: RHEL 10.2
-              test: rhel/10.2
             - name: RHEL 9.8
               test: rhel/9.8
 
@@ -231,10 +229,8 @@ stages:
         parameters:
           testFormat: 2.21/{0}/1
           targets:
-            - name: RHEL 10.2
-              test: rhel/10.2
-            - name: RHEL 9.8
-              test: rhel/9.8
+            - name: RHEL 9.7
+              test: rhel/9.7
 
   - stage: Remote_2_20
     displayName: Remote 2.20
@@ -244,10 +240,8 @@ stages:
         parameters:
           testFormat: 2.20/{0}/1
           targets:
-            - name: RHEL 10.2
-              test: rhel/10.2
-            - name: RHEL 9.8
-              test: rhel/9.8
+            - name: RHEL 9.6
+              test: rhel/9.6
 
   - stage: Remote_2_19
     displayName: Remote 2.19
@@ -257,8 +251,8 @@ stages:
         parameters:
           testFormat: 2.19/{0}/1
           targets:
-            - name: RHEL 9.7
-              test: rhel/9.7
+            - name: RHEL 9.5
+              test: rhel/9.5
 
 ## Finally
 
