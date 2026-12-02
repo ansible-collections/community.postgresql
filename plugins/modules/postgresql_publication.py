@@ -705,7 +705,7 @@ class PgPublication():
                     elif key == 'publish_generated_columns':
                         # PostgreSQL 18+ introduces the 'publish_generated_columns' optional parameter.
                         # We normalize the value to lowercase for comparison, as Postgres stores it in lowercase.
-                        normalized_val = val.lower() if val is not None else 'none'
+                        normalized_val = str(val).lower() if val is not None else 'none'
                         if self.attrs['parameters'][key] != normalized_val:
                             changed = self.__pub_set_param(
                                 key, val if val is not None else normalized_val, check_mode=check_mode)
