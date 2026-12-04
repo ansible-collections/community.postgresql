@@ -3,6 +3,7 @@
 
 # Copyright: Ansible Project
 # Copyright: (c) 2019, Tobias Birkefeld (@tcraxs) <t@craxs.de>
+# Copyright: (c) 2026, Andreas Scherbaum (@andreasscherbaum) <ads@pgug.de>
 # GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
 
 from __future__ import absolute_import, division, print_function
@@ -27,13 +28,31 @@ options:
   state:
     description:
     - If C(present), the specified privileges are granted, if C(absent) they are revoked.
+    - If C(exact), I(privs) declares the complete set of privileges the I(roles) must hold on the I(objs).
+      Privileges not listed are revoked, listed privileges that are missing are granted.
+      The I(grant_option) parameter must not be set in this case, use the I(grant_option) key of the items in I(privs).
+      The C(exact) choice is available since collection version 5.2.0.
     type: str
     default: present
-    choices: [ absent, present ]
+    choices: [ absent, present, exact ]
   privs:
     description:
-    - Comma separated list of privileges to grant/revoke.
-    type: str
+    - With I(state=present) or I(state=absent), a comma separated string of privileges to grant/revoke.
+    - With I(state=exact), a list of dictionaries, one per object (or a single one for all objects), with the keys
+      I(name), I(privs) and I(grant_option). Passing a list with another I(state), or a string with I(state=exact), fails.
+    - I(name) is a required string. It must be an object name that appears in I(objs), or C(*) to match every object in I(objs).
+      With I(objs=ALL_IN_SCHEMA) the valid names are the names of the objects in the schema and C(*).
+      An entry with C(name=*) must be the only entry. Each name may only be used once.
+      Quote numeric names in YAML, a name such as C(1.50) is not converted back to its original spelling.
+    - I(privs) in an entry is a required list of privileges the roles must hold on that object.
+      It can be an empty list to hold no privileges at all. C(ALL) is expanded for the type of the object.
+    - The privilege to manage C(ALTER SYSTEM) on parameters is spelled C(ALTER_SYSTEM), as with I(state=present)
+      and I(state=absent). The spelling with a space is not accepted.
+    - I(grant_option) in an entry is an optional boolean, defaults to C(false). It defines whether the privileges are
+      held C(WITH GRANT OPTION). In this case C(false) means that an existing grant option is removed.
+      C(true) is not supported for the role C(PUBLIC), PostgreSQL does not allow grant options for it.
+    - The list form is available since collection version 5.2.0.
+    type: raw
     aliases:
     - priv
   type:
@@ -108,6 +127,7 @@ options:
     - Whether C(role) may grant/revoke the specified privileges/group memberships to others.
     - Set to C(false) to revoke GRANT OPTION, leave unspecified to make no changes.
     - I(grant_option) only has an effect if I(state) is C(present).
+    - It must not be set if I(state) is C(exact), use the I(grant_option) key of the entries in I(privs) instead.
     type: bool
     aliases:
     - admin_option
@@ -131,6 +151,25 @@ notes:
   specified via I(login_user). If R has been granted the same privileges by
   another user also, R can still access database objects via these privileges.
 - When revoking privileges, C(RESTRICT) is assumed (see PostgreSQL docs).
+- With I(state=exact) the declared state is enforced independently for each role in I(roles).
+  An object in I(objs) without an entry in I(privs) (only possible without an entry with C(name=*))
+  is treated as having no privileges, so everything is revoked for the given roles.
+- With I(state=exact) the supported I(type) values are C(table), C(sequence), C(function), C(procedure), C(database),
+  C(schema), C(language), C(tablespace), C(foreign_data_wrapper), C(foreign_server), C(type) and C(parameter).
+  The types C(group) and C(default_privs) are not supported.
+- With I(state=exact) the implicit role C(PUBLIC) is supported. C(CURRENT_USER), C(CURRENT_ROLE) and
+  C(SESSION_USER) are not.
+- With I(state=exact) and I(objs=ALL_IN_SCHEMA) the valid names are the names of the objects in the schema and C(*).
+  An empty schema means there is nothing to do.
+- With I(state=exact) the grantor of a privilege is ignored when the current privileges are read, a privilege counts as held
+  if any grantor granted it. C(REVOKE) only removes what the executing role may revoke, so privileges granted by other grantors can remain.
+  The result is reported as changed only if the privileges of the objects did change.
+- With I(state=exact) only object level privileges are compared, column level privileges are neither read nor revoked.
+- With I(state=exact) the privileges of the owner of an object are not special-cased. If the owner is in I(roles),
+  C(exact) applies to the owner as well and revokes the owner's own privileges that are not listed.
+  Take care when I(roles) can include the owner of the objects.
+  An object without an explicit ACL is treated as holding the default privileges of its owner,
+  so the first run on such an object can report a change for the owner.
 
 seealso:
 - module: community.postgresql.postgresql_user
@@ -403,6 +442,38 @@ EXAMPLES = r'''
     type: parameter
     objs: primary_conninfo,synchronous_standby_names
     roles: replicamgr
+
+# Available since community.postgresql 5.2.0
+# The role reader holds exactly SELECT and INSERT on books, SELECT WITH GRANT OPTION on authors
+# and no privileges on orders, everything else is revoked.
+- name: Enforce the exact privileges of reader on three tables
+  community.postgresql.postgresql_privs:
+    login_db: library
+    type: table
+    schema: public
+    objs: books,authors,orders
+    roles: reader
+    state: exact
+    privs:
+      - name: books
+        privs: [SELECT, INSERT]
+        grant_option: false
+      - name: authors
+        privs: [SELECT]
+        grant_option: true
+
+# Available since community.postgresql 5.2.0
+- name: Enforce that reader can only SELECT on all tables of the schema public
+  community.postgresql.postgresql_privs:
+    login_db: library
+    type: table
+    schema: public
+    objs: ALL_IN_SCHEMA
+    roles: reader
+    state: exact
+    privs:
+      - name: "*"
+        privs: [SELECT]
 '''
 
 RETURN = r'''
@@ -454,6 +525,41 @@ VALID_IMPLICIT_ROLES = {'PUBLIC': 0,
                         'SESSION_USER': 95000,
                         'CURRENT_ROLE': 140000, }
 
+# Privileges for state=exact: ALL expansion and valid privileges per object type
+# The name of a privilege is spelled with a space here, as in the SQL statement. The input uses ALTER_SYSTEM (see VALID_PRIVS),
+# which is mapped by EXACT_PRIV_ALIASES. manipulate_privs replaces '_' with a space as well.
+EXACT_PRIVS = {'table': ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'),
+               'sequence': ('SELECT', 'UPDATE', 'USAGE'),
+               'database': ('CREATE', 'CONNECT', 'TEMPORARY'),
+               'schema': ('CREATE', 'USAGE'),
+               'function': ('EXECUTE',),
+               'procedure': ('EXECUTE',),
+               'language': ('USAGE',),
+               'foreign_data_wrapper': ('USAGE',),
+               'foreign_server': ('USAGE',),
+               'type': ('USAGE',),
+               'tablespace': ('CREATE',),
+               'parameter': ('SET', 'ALTER SYSTEM'), }
+EXACT_PRIV_ALIASES = {'TEMP': 'TEMPORARY', 'ALTER_SYSTEM': 'ALTER SYSTEM'}
+EXACT_IMPLICIT_ROLES_UNSUPPORTED = ('CURRENT_USER', 'CURRENT_ROLE', 'SESSION_USER')
+# Catalog description per object type for reading the ACLs:
+# catalog, name column, acl column, owner column (None: no owner),
+# namespace column (None: not schema qualified), acldefault() object type, additional filter
+EXACT_ACL_CATALOGS = {
+    'table': ('pg_class', 'relname', 'relacl', 'relowner', 'relnamespace', 'r', "o.relkind IN ('r', 'p', 'v', 'm', 'f')"),
+    'sequence': ('pg_class', 'relname', 'relacl', 'relowner', 'relnamespace', 's', "o.relkind = 'S'"),
+    'function': ('pg_proc', 'proname', 'proacl', 'proowner', 'pronamespace', 'f', None),
+    'procedure': ('pg_proc', 'proname', 'proacl', 'proowner', 'pronamespace', 'f', None),
+    'database': ('pg_database', 'datname', 'datacl', 'datdba', None, 'd', None),
+    'schema': ('pg_namespace', 'nspname', 'nspacl', 'nspowner', None, 'n', None),
+    'language': ('pg_language', 'lanname', 'lanacl', 'lanowner', None, 'l', None),
+    'tablespace': ('pg_tablespace', 'spcname', 'spcacl', 'spcowner', None, 't', None),
+    'foreign_data_wrapper': ('pg_foreign_data_wrapper', 'fdwname', 'fdwacl', 'fdwowner', None, 'F', None),
+    'foreign_server': ('pg_foreign_server', 'srvname', 'srvacl', 'srvowner', None, 'S', None),
+    'type': ('pg_type', 'typname', 'typacl', 'typowner', 'typnamespace', 'T', None),
+    'parameter': ('pg_parameter_acl', 'parname', 'paracl', None, None, 'p', None),
+}
+
 executed_queries = []
 
 
@@ -474,6 +580,241 @@ def partial(f, *args, **kwargs):
     g.args = args
     g.kwargs = kwargs
     return g
+
+
+def exact_priv_name(priv, obj_type, pg_version=None):
+    """Return the canonical privilege names for a privilege, ALL is expanded.
+
+    pg_version None means the latest version (MAINTAIN is part of ALL for tables).
+    """
+
+    priv = priv.upper()
+    if priv == 'ALL':
+        return [p for p in EXACT_PRIVS[obj_type]
+                if p != 'MAINTAIN' or pg_version is None or pg_version >= 170000]
+    return [EXACT_PRIV_ALIASES.get(priv, priv)]
+
+
+def normalize_exact_privs(obj_type, privs, pg_version=None):
+    """Return the set of canonical privilege names for a list of privileges."""
+
+    result = set()
+    for priv in privs:
+        result.update(exact_priv_name(priv, obj_type, pg_version))
+    return frozenset(result)
+
+
+def exact_entry_name(name, obj_type):
+    """Entry names of functions and procedures use ':' like objs does."""
+
+    if obj_type in ('function', 'procedure'):
+        return name.replace(':', ',')
+    return name
+
+
+def validate_exact_entry(entry, obj_type):
+    """Checks if entries are valid.
+
+    Return an error message for an invalid entry of privs, or None."""
+
+    if not isinstance(entry, dict):
+        return 'Each item of "privs" must be a dictionary when "state" is "exact".'
+    unknown_keys = set(entry) - set(('name', 'privs', 'grant_option'))
+    if unknown_keys:
+        return 'Unknown key(s) in "privs" item: %s.' % ', '.join(sorted(str(k) for k in unknown_keys))
+    for key in ('name', 'privs'):
+        if key not in entry:
+            return 'Key "%s" is required in each item of "privs".' % key
+    if not isinstance(entry['name'], str) or not entry['name']:
+        return 'Key "name" in "privs" must be a non-empty string.'
+    if not isinstance(entry['privs'], list) or not all(isinstance(p, str) for p in entry['privs']):
+        return 'Key "privs" in "privs" item "%s" must be a list of strings.' % entry['name']
+    if entry.get('grant_option') is not None and not isinstance(entry['grant_option'], bool):
+        return 'Key "grant_option" in "privs" item "%s" must be a boolean.' % entry['name']
+    invalid_privs = [p for p in entry['privs'] if p.upper() not in VALID_PRIVS]
+    if invalid_privs:
+        return 'Invalid privileges specified: %s' % ', '.join(invalid_privs)
+    wrong_type = [p for p in entry['privs'] if not normalize_exact_privs(obj_type, [p]).issubset(EXACT_PRIVS[obj_type])]
+    if wrong_type:
+        return 'Privileges not valid for type "%s": %s' % (obj_type, ', '.join(wrong_type))
+    return None
+
+
+def normalize_exact_entries(privs):
+    """Return privs with most entry names converted to strings.
+
+    The argument "privs" is declared as "raw" because it is a string for
+    state present and absent and a list of dictionaries for state exact.
+    Ansible can not coerce the items of a raw value, therefore YAML scalars
+    such as an unquoted name 2024 (a table or database with a numeric name)
+    would arrive as int and fail the validation.
+    Such names are rare, but valid, so convert them instead of failing
+    with a cast error.
+
+    Booleans are not converted, a name of true is still invalid. Floats are not
+    converted either, the original spelling (1.50) can not be restored.
+    Anything that is not a list of dictionaries is returned unchanged, the
+    validation reports it.
+
+    :param privs: The value of the argument "privs".
+    :return: A new list with the converted entries, or privs unchanged.
+    """
+
+    if not isinstance(privs, list):
+        return privs
+    result = []
+    for entry in privs:
+        name = entry.get('name') if isinstance(entry, dict) else None
+        if isinstance(name, int) and not isinstance(name, bool):
+            entry = dict(entry, name=to_native(name))
+        result.append(entry)
+    return result
+
+
+def validate_privs_arg(state, privs, obj_type, grant_option):
+    """Validate argument "privs" depending on "state", return an error message or None."""
+
+    if state != 'exact':
+        if isinstance(privs, (list, tuple)):
+            return 'Argument "privs" can only be a list when "state" is "exact", use a comma separated string instead.'
+        return None
+
+    if obj_type not in EXACT_PRIVS:
+        return 'state "exact" is not supported for type "%s".' % obj_type
+    if grant_option is not None:
+        return 'Argument "grant_option" is not allowed when "state" is "exact", set it per item in "privs".'
+    if privs is None:
+        return 'Argument "privs" is required for type "%s".' % obj_type
+    if not isinstance(privs, list):
+        return 'Argument "privs" must be a list of dictionaries when "state" is "exact".'
+
+    for entry in privs:
+        # Validate each entry in the list
+        error = validate_exact_entry(entry, obj_type)
+        if error:
+            return error
+    # Check for duplicate names in list
+    names = [exact_entry_name(e['name'], obj_type) for e in privs]
+    if len(set(names)) != len(names):
+        return 'Duplicate "name" in "privs".'
+    # Only '*', or separate entries
+    if '*' in names and len(names) > 1:
+        return 'An item of "privs" with name "*" must be the only item.'
+    return None
+
+
+def validate_exact_roles(roles, privs=None):
+    """Return an error message for roles not supported by state exact, or None.
+
+    :param roles: list of role names.
+    :param privs: the validated list of entries, to check grant_option for PUBLIC.
+    """
+
+    for role in roles:
+        if role.upper() in EXACT_IMPLICIT_ROLES_UNSUPPORTED:
+            return 'Role "%s" is not supported when "state" is "exact".' % role
+    # PostgreSQL does not allow grant options for PUBLIC
+    if any(role.upper() == 'PUBLIC' for role in roles) and any(e.get('grant_option') for e in privs or []):
+        return 'A "grant_option" of true is not supported for role "PUBLIC" when "state" is "exact".'
+    return None
+
+
+def resolve_exact_entries(entries, objs, obj_type):
+    """Return a dict object -> (privs, grant_option) with the desired state of each object.
+
+    Objects without an entry hold no privileges.
+    """
+
+    by_name = dict((exact_entry_name(e['name'], obj_type), e) for e in entries)
+    unknown = sorted(n for n in by_name if n != '*' and n not in objs)
+    if unknown:
+        raise Error('Name(s) in "privs" not found in "objs": %s' % ', '.join(unknown))
+
+    result = {}
+    for obj in objs:
+        entry = by_name.get('*', by_name.get(obj))
+        if entry is None:
+            result[obj] = ([], False)
+        else:
+            result[obj] = (entry['privs'], bool(entry.get('grant_option')))
+    return result
+
+
+def diff_privs(current, desired, grant_option):
+    """Compare held and desired privileges of one object and role.
+
+    :param current: dict privilege -> is_grantable.
+    :param desired: set of privileges.
+    :param grant_option: whether the desired privileges carry the grant option.
+    :return: tuple of sorted lists: privileges to revoke, to grant without
+             grant option, to grant with grant option.
+    """
+
+    revoke = sorted(set(current) - set(desired))
+    to_set = sorted(p for p in desired if p not in current or current[p] != grant_option)
+    if grant_option:
+        return revoke, [], to_set
+    return revoke, to_set, []
+
+
+def plan_exact_calls(current, desired, grant_option):
+    """Return the (state, privs, grant_option) calls for manipulate_privs in the order they run."""
+
+    revoke, grant_plain, grant_with_option = diff_privs(current, desired, grant_option)
+    calls = []
+    if revoke:
+        calls.append(('absent', revoke, None))
+    if grant_plain:
+        calls.append(('present', grant_plain, False))
+    if grant_with_option:
+        calls.append(('present', grant_with_option, True))
+    return calls
+
+
+def build_acl_query(obj_type, schema, obj):
+    """Return query and parameters to read the exploded ACL of one object.
+
+    A NULL ACL means the default privileges of the owner. The query returns no row
+    if the object does not exist (and for parameters, if no ACL row exists).
+    """
+
+    catalog, name_col, acl_col, owner_col, ns_col, acl_type, extra = EXACT_ACL_CATALOGS[obj_type]
+    acl = 'o.%s' % acl_col
+    if owner_col:
+        acl = "COALESCE(%s, pg_catalog.acldefault('%s', o.%s))" % (acl, acl_type, owner_col)
+
+    if obj_type in ('function', 'procedure'):
+        if '(' not in obj:
+            raise Error('Illegal function / procedure signature: "%s".' % obj)
+        func, args = obj.split('(', 1)
+        where = 'o.oid = pg_catalog.to_regprocedure(%s)'
+        params = ['%s.%s(%s' % (pg_quote_name(schema), pg_quote_name(func), args)]
+    else:
+        where = 'o.%s = %%s' % name_col
+        # parameter names are stored in lower case
+        params = [obj.lower() if obj_type == 'parameter' else obj]
+        if ns_col:
+            where += ' AND o.%s = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = %%s)' % ns_col
+            params.append(schema)
+        if extra:
+            where += ' AND %s' % extra
+
+    query = ('SELECT a.grantee, a.privilege_type, a.is_grantable '
+             'FROM pg_catalog.%s o LEFT JOIN LATERAL pg_catalog.aclexplode(%s) a ON true '
+             'WHERE %s' % (catalog, acl, where))
+    return query, tuple(params)
+
+
+def parse_acl_rows(rows):
+    """Return a dict grantee oid -> {privilege: is_grantable}, the grantor is ignored."""
+
+    result = {}
+    for row in rows:
+        if row['grantee'] is None:
+            continue
+        privs = result.setdefault(row['grantee'], {})
+        privs[row['privilege_type']] = privs.get(row['privilege_type'], False) or bool(row['is_grantable'])
+    return result
 
 
 class Connection(object):
@@ -730,7 +1071,56 @@ class Connection(object):
         self.cursor.execute(query, (parameters,))
         return [t["paracl"] for t in self.cursor.fetchall()]
 
+    def get_role_oids(self, rolnames):
+        """Return the list of role oids for rolnames, same order. PUBLIC is grantee 0 in ACLs."""
+        names = [r for r in rolnames if r.upper() != 'PUBLIC']
+        oids = {}
+        if names:
+            self.execute("SELECT rolname, oid FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)", (names,))
+            oids = dict((row["rolname"], row["oid"]) for row in self.cursor.fetchall())
+        return [0 if r.upper() == 'PUBLIC' else oids[r] for r in rolnames]
+
+    def get_acl_entries(self, obj_type, schema, obj):
+        """Return the current privileges of an object: grantee oid -> {privilege: is_grantable}."""
+        if obj_type == 'parameter' and self.pg_version < 150000:
+            raise Error("PostgreSQL version must be >= 15 for type=parameter. Exit")
+
+        query, params = build_acl_query(obj_type, schema, obj)
+        self.execute(query, params)
+        rows = self.cursor.fetchall()
+        # A parameter without ACL row has no privileges, all other objects must exist
+        if not rows and obj_type != 'parameter':
+            raise Error('%s "%s" does not exist.' % (obj_type.replace('_', ' ').capitalize(), obj))
+        return parse_acl_rows(rows)
+
     # Manipulating privileges
+
+    def manipulate_exact(self, obj_type, schema, desired, role_names, roles):
+        """Enforce the exact privileges of each object for each role.
+
+        :param desired: dict object -> (privileges, grant_option).
+        :param role_names: unquoted role names, to look up the ACL grantee.
+        :param roles: the quoted role names for the statements, same order.
+        :return: True if something has changed.
+        """
+        if not roles:
+            return False
+        role_oids = self.get_role_oids(role_names)
+        changed = False
+        for obj in sorted(desired):
+            privs, grant_option = desired[obj]
+            wanted = normalize_exact_privs(obj_type, privs, self.pg_version)
+            if 'MAINTAIN' in wanted and self.pg_version < 170000:
+                raise Error('Privilege MAINTAIN requires PostgreSQL 17 or later.')
+            acl = self.get_acl_entries(obj_type, schema, obj)
+            for role_oid, role in zip(role_oids, roles):
+                current = acl.get(role_oid, {})
+                for state, call_privs, option in plan_exact_calls(current, wanted, grant_option):
+                    if self.manipulate_privs(obj_type=obj_type, privs=call_privs, objs=[obj], orig_objs=None,
+                                             roles=[role], target_roles=None, state=state, grant_option=option,
+                                             schema_qualifier=schema):
+                        changed = True
+        return changed
 
     def manipulate_privs(self, obj_type, privs, objs, orig_objs, roles, target_roles,
                          state, grant_option, schema_qualifier=None, fail_on_role=True):
@@ -981,8 +1371,8 @@ def main():
     argument_spec = postgres_common_argument_spec()
     argument_spec.update(
         login_db=dict(type='str', required=True),
-        state=dict(default='present', choices=['present', 'absent']),
-        privs=dict(required=False, aliases=['priv']),
+        state=dict(default='present', choices=['present', 'absent', 'exact']),
+        privs=dict(required=False, type='raw', aliases=['priv']),
         type=dict(default='table',
                   choices=['table',
                            'sequence',
@@ -1043,14 +1433,31 @@ def main():
         module.fail_json(msg='Argument "objs" is required '
                              'for type "%s".' % p.type)
 
-    # param "privs": allowed, required depends on param "type"
-    if p.type == 'group':
-        if p.privs:
-            module.fail_json(msg='Argument "privs" is not allowed '
-                                 'for type "group".')
-    elif not p.privs:
-        module.fail_json(msg='Argument "privs" is required '
-                             'for type "%s".' % p.type)
+    # param "privs": a list of dicts with state exact, or a string otherwise.
+    # The argument is "raw" and Ansible does not coerce the items of a raw value,
+    # so integer names (YAML 2024) are converted to strings before validating.
+    if p.state == 'exact':
+        p.privs = normalize_exact_entries(p.privs)
+    error = validate_privs_arg(p.state, p.privs, p.type, p.grant_option)
+    if error:
+        module.fail_json(msg=error)
+    if p.state == 'exact':
+        if p.schema is None and p.type in ('table', 'sequence', 'function', 'procedure', 'type'):
+            module.fail_json(msg='A schema is required when "state" is "exact" and type is "%s".' % p.type)
+        error = validate_exact_roles(p.roles.split(','), p.privs)
+        if error:
+            module.fail_json(msg=error)
+    else:
+        if p.privs is not None:
+            p.privs = to_native(p.privs)
+        # param "privs": allowed, required depends on param "type"
+        if p.type == 'group':
+            if p.privs:
+                module.fail_json(msg='Argument "privs" is not allowed '
+                                     'for type "group".')
+        elif not p.privs:
+            module.fail_json(msg='Argument "privs" is required '
+                                 'for type "%s".' % p.type)
 
     # Check input
     if not p.trust_input:
@@ -1068,7 +1475,9 @@ def main():
 
     try:
         # privs
-        if p.privs:
+        if p.state == 'exact':
+            privs = None
+        elif p.privs:
             privs = frozenset(pr.upper() for pr in p.privs.split(','))
             if not privs.issubset(VALID_PRIVS):
                 module.fail_json(msg='Invalid privileges specified: %s' % privs.difference(VALID_PRIVS))
@@ -1118,8 +1527,13 @@ def main():
             if p.type in ('function', 'procedure'):
                 objs = [obj.replace(':', ',') for obj in objs]
 
+        # exact needs an explicit statement per object
+        if p.state == 'exact':
+            orig_objs = None
+
         # roles
         roles = []
+        role_names = []
         roles_raw = p.roles.split(',')
         for r in roles_raw:
             if conn.role_exists(r):
@@ -1130,6 +1544,7 @@ def main():
                     roles.append('%s' % r.upper())
                 else:
                     roles.append(pg_quote_name(r))
+                role_names.append(r)
             else:
                 if fail_on_role:
                     module.fail_json(msg="Role '%s' does not exist" % r)
@@ -1150,18 +1565,22 @@ def main():
         else:
             target_roles = None
 
-        changed = conn.manipulate_privs(
-            obj_type=p.type,
-            privs=privs,
-            objs=objs,
-            orig_objs=orig_objs,
-            roles=roles,
-            target_roles=target_roles,
-            state=p.state,
-            grant_option=p.grant_option,
-            schema_qualifier=p.schema,
-            fail_on_role=fail_on_role,
-        )
+        if p.state == 'exact':
+            desired = resolve_exact_entries(p.privs, objs, p.type)
+            changed = conn.manipulate_exact(p.type, p.schema, desired, role_names, roles)
+        else:
+            changed = conn.manipulate_privs(
+                obj_type=p.type,
+                privs=privs,
+                objs=objs,
+                orig_objs=orig_objs,
+                roles=roles,
+                target_roles=target_roles,
+                state=p.state,
+                grant_option=p.grant_option,
+                schema_qualifier=p.schema,
+                fail_on_role=fail_on_role,
+            )
 
     except Error as e:
         conn.rollback()

@@ -1,0 +1,931 @@
+####################################################################
+# Tests of state=exact                                             #
+####################################################################
+- vars:
+    exact_db: exact_privs_db
+    exact_db2: exact_privs_db2
+    exact_schema: exact_privs_schema
+    exact_role: exact_privs_reader
+    exact_role2: exact_privs_other
+    exact_owner: exact_privs_owner
+    # privileges of exact_owner on the table exact_owner_table
+    exact_owner_acl_query: >-
+      SELECT coalesce(string_agg(a.privilege_type, ',' ORDER BY a.privilege_type), '') AS privs
+      FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
+      WHERE c.relname = '{{ exact_owner_table }}'
+      AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = '{{ exact_schema }}')
+      AND a.grantee = (SELECT oid FROM pg_roles WHERE rolname = '{{ exact_owner }}')
+    # privileges of exact_role on the tables of the schema, one row per table, grant option marked with *
+    exact_acl_query: >-
+      SELECT c.relname, coalesce((SELECT string_agg(a.privilege_type || CASE WHEN a.is_grantable THEN '*' ELSE '' END,
+      ',' ORDER BY a.privilege_type) FROM aclexplode(c.relacl) a WHERE a.grantee =
+      CASE WHEN '{{ exact_role }}' = 'PUBLIC' THEN 0 ELSE (SELECT oid FROM pg_roles WHERE rolname = '{{ exact_role }}') END), '') AS privs
+      FROM pg_class c WHERE c.relkind = 'r' AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = '{{ exact_schema }}')
+      ORDER BY c.relname
+  become: true
+  become_user: "{{ pg_user }}"
+  module_defaults:
+    community.postgresql.postgresql_privs:
+      login_db: "{{ exact_db }}"
+      login_user: "{{ pg_user }}"
+    community.postgresql.postgresql_query:
+      login_db: "{{ exact_db }}"
+      login_user: "{{ pg_user }}"
+    community.postgresql.postgresql_db:
+      login_user: "{{ pg_user }}"
+  block:
+    # Setup
+    - name: Create databases
+      community.postgresql.postgresql_db:
+        name: "{{ item }}"
+        state: present
+        maintenance_db: postgres
+      loop:
+        - "{{ exact_db }}"
+        - "{{ exact_db2 }}"
+
+    - name: Create roles, schema, tables and a function
+      community.postgresql.postgresql_query:
+        query: |
+          CREATE ROLE {{ exact_role }};
+          CREATE ROLE {{ exact_role2 }};
+          CREATE SCHEMA {{ exact_schema }};
+          CREATE TABLE {{ exact_schema }}.t1 (id int);
+          CREATE TABLE {{ exact_schema }}.t2 (id int);
+          CREATE TABLE {{ exact_schema }}.t3 (id int);
+          CREATE FUNCTION {{ exact_schema }}.f(int) RETURNS int AS 'SELECT $1' LANGUAGE sql;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON {{ exact_schema }}.t1 TO {{ exact_role }};
+          GRANT SELECT, UPDATE ON {{ exact_schema }}.t2 TO {{ exact_role }} WITH GRANT OPTION;
+          GRANT SELECT ON {{ exact_schema }}.t3 TO {{ exact_role }};
+
+    ####################################################################
+    # Tables, per object entries
+    ####################################################################
+    - name: Exact on tables in check mode
+      check_mode: true
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2,t3
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: t1
+            privs: [SELECT, insert]
+            grant_option: false
+          - name: t2
+            privs: [SELECT]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.queries | length > 0
+
+    - name: Verify nothing changed in check mode
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['DELETE,INSERT,SELECT,UPDATE', 'SELECT*,UPDATE*', 'SELECT']
+
+    - name: Exact on tables
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2,t3
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: t1
+            privs: [SELECT, insert]
+            grant_option: false
+          - name: t2
+            privs: [SELECT]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.queries | length > 0
+
+    - name: Verify revoked, kept and grant option, t3 has no entry and loses everything
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['INSERT,SELECT', 'SELECT*', '']
+
+    - name: Exact on tables, idempotency
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2,t3
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: t1
+            privs: [SELECT, insert]
+          - name: t2
+            privs: [SELECT]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.queries == []
+
+    - name: Add missing privileges, remove a grant option
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2,t3
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: t1
+            privs: [SELECT, INSERT, UPDATE]
+          - name: t2
+            privs: [SELECT]
+          - name: t3
+            privs: [REFERENCES]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify added privileges and removed grant option
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['INSERT,SELECT,UPDATE', 'SELECT', 'REFERENCES']
+
+    - name: Add missing privileges, idempotency
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2,t3
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: t1
+            privs: [SELECT, INSERT, UPDATE]
+          - name: t2
+            privs: [SELECT]
+          - name: t3
+            privs: [REFERENCES]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    ####################################################################
+    # "*" with ALL_IN_SCHEMA and grant option
+    ####################################################################
+    - name: Exact for all tables in the schema, with grant option, check mode
+      check_mode: true
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: [SELECT]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify nothing changed in check mode
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['INSERT,SELECT,UPDATE', 'SELECT', 'REFERENCES']
+
+    - name: Exact for all tables in the schema, with grant option
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: [SELECT]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify privileges
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['SELECT*', 'SELECT*', 'SELECT*']
+
+    - name: Exact for all tables in the schema, idempotency
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: [SELECT]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    - name: Remove the grant option again for all tables
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: [SELECT]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify privileges
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['SELECT', 'SELECT', 'SELECT']
+
+    ####################################################################
+    # Empty privs list, PUBLIC, several roles
+    ####################################################################
+    - name: Exact with an empty privilege list for both roles
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: "{{ exact_role }},{{ exact_role2 }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: []
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify no privileges
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['', '', '']
+
+    - name: Exact with an empty privilege list, idempotency
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: "{{ exact_role }},{{ exact_role2 }}"
+        state: exact
+        privs: []
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    - name: Exact for PUBLIC and one role
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2
+        roles: PUBLIC,{{ exact_role2 }}
+        state: exact
+        privs:
+          - name: t1
+            privs: [SELECT]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify privileges of PUBLIC
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      vars:
+        exact_role: PUBLIC
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['SELECT', '', '']
+
+    - name: Verify privileges of the second role
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      vars:
+        exact_role: "{{ exact_role2 }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['SELECT', '', '']
+
+    - name: Exact for PUBLIC and one role, idempotency
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2
+        roles: PUBLIC,{{ exact_role2 }}
+        state: exact
+        privs:
+          - name: t1
+            privs: [SELECT]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    ####################################################################
+    # Other types: database (NULL ACL, acldefault), schema, function
+    ####################################################################
+    - name: Exact on the database, objs defaults to login_db, for PUBLIC (acldefault path)
+      community.postgresql.postgresql_privs:
+        login_db: "{{ exact_db2 }}"
+        type: database
+        roles: PUBLIC
+        state: exact
+        privs:
+          - name: "{{ exact_db2 }}"
+            privs: [CONNECT]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify PUBLIC lost TEMPORARY but kept CONNECT
+      community.postgresql.postgresql_query:
+        login_db: "{{ exact_db2 }}"
+        query: >-
+          SELECT has_database_privilege('{{ exact_role }}', '{{ exact_db2 }}', 'CONNECT') AS connect,
+          has_database_privilege('{{ exact_role }}', '{{ exact_db2 }}', 'TEMPORARY') AS temp
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result[0].connect
+          - not result.query_result[0].temp
+
+    - name: Exact on the database, idempotency
+      community.postgresql.postgresql_privs:
+        login_db: "{{ exact_db2 }}"
+        type: database
+        roles: PUBLIC
+        state: exact
+        privs:
+          - name: "*"
+            privs: [CONNECT]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    - name: Exact on the schema for a role
+      community.postgresql.postgresql_privs:
+        type: schema
+        objs: "{{ exact_schema }}"
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "{{ exact_schema }}"
+            privs: [USAGE, TEMP]
+      ignore_errors: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is failed
+          - "'not valid for type \"schema\"' in result.msg"
+
+    - name: Exact on the schema for a role, valid privileges
+      community.postgresql.postgresql_privs:
+        type: schema
+        objs: "{{ exact_schema }}"
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: [ALL]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify schema privileges
+      community.postgresql.postgresql_query:
+        query: >-
+          SELECT has_schema_privilege('{{ exact_role }}', '{{ exact_schema }}', 'USAGE WITH GRANT OPTION') AS usage,
+          has_schema_privilege('{{ exact_role }}', '{{ exact_schema }}', 'CREATE WITH GRANT OPTION') AS create
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result[0].usage
+          - result.query_result[0].create
+
+    - name: Exact on the schema, idempotency
+      community.postgresql.postgresql_privs:
+        type: schema
+        objs: "{{ exact_schema }}"
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: [ALL]
+            grant_option: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    - name: Exact on a function, with the default privileges of PUBLIC still in place
+      community.postgresql.postgresql_privs:
+        type: function
+        schema: "{{ exact_schema }}"
+        objs: f(integer)
+        roles: "{{ exact_role }},PUBLIC"
+        state: exact
+        privs:
+          - name: f(integer)
+            privs: [EXECUTE]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Exact on all functions of the schema removes everything
+      community.postgresql.postgresql_privs:
+        type: function
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: PUBLIC,{{ exact_role }}
+        state: exact
+        privs:
+          - name: "*"
+            privs: []
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify function privileges
+      community.postgresql.postgresql_query:
+        query: >-
+          SELECT has_function_privilege('{{ exact_role }}', '{{ exact_schema }}.f(int)', 'EXECUTE') AS exec,
+          has_function_privilege('{{ exact_role2 }}', '{{ exact_schema }}.f(int)', 'EXECUTE') AS exec2
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - not result.query_result[0].exec
+          - not result.query_result[0].exec2
+
+    - name: Exact on all functions of the schema, idempotency
+      community.postgresql.postgresql_privs:
+        type: function
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: PUBLIC,{{ exact_role }}
+        state: exact
+        privs: []
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    - name: Exact on an empty ALL_IN_SCHEMA expansion does nothing
+      community.postgresql.postgresql_privs:
+        type: sequence
+        schema: "{{ exact_schema }}"
+        objs: ALL_IN_SCHEMA
+        roles: "{{ exact_role }}"
+        state: exact
+        privs:
+          - name: "*"
+            privs: [USAGE]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    ####################################################################
+    # Parameters, PostgreSQL 15 and newer
+    ####################################################################
+    - when: postgres_version_resp.stdout is version('15.0', '>=')
+      block:
+        - name: Exact on a parameter
+          community.postgresql.postgresql_privs:
+            type: parameter
+            objs: work_mem
+            roles: "{{ exact_role }}"
+            state: exact
+            privs:
+              - name: work_mem
+                privs: [SET]
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - result is changed
+
+        - name: Verify parameter privileges
+          community.postgresql.postgresql_query:
+            query: "SELECT has_parameter_privilege('{{ exact_role }}', 'work_mem', 'SET') AS can_set"
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - result.query_result[0].can_set
+
+        - name: Exact on a parameter, idempotency
+          community.postgresql.postgresql_privs:
+            type: parameter
+            objs: work_mem
+            roles: "{{ exact_role }}"
+            state: exact
+            privs:
+              - name: "*"
+                privs: [SET]
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - result is not changed
+
+        - name: Exact on a parameter with ALTER_SYSTEM
+          community.postgresql.postgresql_privs:
+            type: parameter
+            objs: work_mem
+            roles: "{{ exact_role }}"
+            state: exact
+            privs:
+              - name: work_mem
+                privs: [SET, ALTER_SYSTEM]
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - result is changed
+
+        - name: Verify ALTER SYSTEM privilege
+          community.postgresql.postgresql_query:
+            query: "SELECT has_parameter_privilege('{{ exact_role }}', 'work_mem', 'ALTER SYSTEM') AS can_alter"
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - result.query_result[0].can_alter
+
+        - name: Exact on a parameter with ALTER_SYSTEM, idempotency
+          community.postgresql.postgresql_privs:
+            type: parameter
+            objs: work_mem
+            roles: "{{ exact_role }}"
+            state: exact
+            privs:
+              - name: work_mem
+                privs: [ALL]
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - result is not changed
+
+        - name: Exact with no privileges on a parameter without ACL row and on the one just granted
+          community.postgresql.postgresql_privs:
+            type: parameter
+            objs: log_statement,work_mem
+            roles: "{{ exact_role }}"
+            state: exact
+            privs: []
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - result is changed
+
+        - name: Verify parameter privileges are gone
+          community.postgresql.postgresql_query:
+            query: "SELECT has_parameter_privilege('{{ exact_role }}', 'work_mem', 'SET') AS can_set"
+          register: result
+
+        - ansible.builtin.assert:
+            that:
+              - not result.query_result[0].can_set
+
+    ####################################################################
+    # Failure conditions
+    ####################################################################
+    - name: Invalid arguments fail
+      community.postgresql.postgresql_privs:
+      args: "{{ {'type': 'table', 'schema': exact_schema, 'objs': 't1,t2', 'roles': exact_role, 'state': 'exact'} | combine(item.args) }}"
+      loop:
+        - msg: 'with name "*" must be the only item'
+          args: {privs: [{name: "*", privs: [SELECT]}, {name: t1, privs: [SELECT]}]}
+        - msg: 'Duplicate "name"'
+          args: {privs: [{name: t1, privs: [SELECT]}, {name: t1, privs: [INSERT]}]}
+        - msg: 'not found in "objs": t9'
+          args: {privs: [{name: t9, privs: [SELECT]}]}
+        - msg: 'must be a list of dictionaries'
+          args: {privs: 'SELECT,INSERT'}
+        - msg: 'is not allowed when "state" is "exact"'
+          args: {privs: [{name: t1, privs: [SELECT]}], grant_option: true}
+        - msg: 'Invalid privileges specified: ALTER SYSTEM'
+          args: {type: parameter, schema: null, objs: work_mem, privs: [{name: work_mem, privs: [ALTER SYSTEM]}]}
+        - msg: 'Invalid privileges specified: FOO'
+          args: {privs: [{name: t1, privs: [FOO]}]}
+        - msg: 'not valid for type "table"'
+          args: {privs: [{name: t1, privs: [USAGE]}]}
+        - msg: 'Key "name" is required'
+          args: {privs: [{privs: [SELECT]}]}
+        - msg: 'Key "privs" is required'
+          args: {privs: [{name: t1}]}
+        - msg: 'must be a boolean'
+          args: {privs: [{name: t1, privs: [SELECT], grant_option: maybe}]}
+        - msg: 'is not supported when "state" is "exact"'
+          args: {privs: [], roles: CURRENT_USER}
+        - msg: 'is not supported when "state" is "exact"'
+          args: {privs: [], roles: "{{ exact_role }},session_user"}
+        - msg: 'not supported for role "PUBLIC"'
+          args: {roles: PUBLIC, privs: [{name: t1, privs: [SELECT], grant_option: true}]}
+        - msg: 'state "exact" is not supported for type "group"'
+          args: {type: group, schema: null, objs: "{{ exact_role2 }}", privs: []}
+        - msg: 'state "exact" is not supported for type "default_privs"'
+          args: {type: default_privs, objs: TABLES, privs: []}
+        - msg: 'does not exist'
+          args: {objs: 't1,nonexistent', privs: [{name: nonexistent, privs: [SELECT]}]}
+      ignore_errors: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.results | selectattr('failed') | list | length == result.results | length
+
+    - name: Verify the failure messages
+      ansible.builtin.assert:
+        that:
+          - item.item.msg in item.msg
+      loop: "{{ result.results }}"
+      loop_control:
+        label: "{{ item.item.msg }}"
+
+    - name: A list fails with present and absent
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1
+        roles: "{{ exact_role }}"
+        state: "{{ item }}"
+        privs: [SELECT]
+      loop: [present, absent]
+      ignore_errors: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.results | selectattr('failed') | list | length == 2
+          - result.results | map(attribute='msg') | select('search', 'can only be a list') | list | length == 2
+
+    ####################################################################
+    # Backwards compatibility: a string with present and absent
+    ####################################################################
+    - name: Grant with a string and the priv alias
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2
+        roles: "{{ exact_role }}"
+        priv: SELECT,INSERT
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify privileges
+      community.postgresql.postgresql_query:
+        query: "{{ exact_acl_query }}"
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['INSERT,SELECT', 'INSERT,SELECT', '']
+
+    - name: Revoke with a string
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1,t2
+        roles: "{{ exact_role }}"
+        privs: INSERT
+        state: absent
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Invalid privilege string keeps its message
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1
+        roles: "{{ exact_role }}"
+        privs: FOO
+      ignore_errors: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is failed
+          - "'Invalid privileges specified' in result.msg"
+
+    - name: Missing privs keeps its message
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t1
+        roles: "{{ exact_role }}"
+      ignore_errors: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is failed
+          - "'Argument \"privs\" is required for type \"table\"' in result.msg"
+
+    ####################################################################
+    # The owner of an object in roles is not special-cased
+    ####################################################################
+    - name: Create a role that owns two tables
+      community.postgresql.postgresql_query:
+        query: |
+          CREATE ROLE {{ exact_owner }};
+          GRANT USAGE ON SCHEMA {{ exact_schema }} TO {{ exact_owner }};
+          CREATE TABLE {{ exact_schema }}.t_owner1 (id int);
+          CREATE TABLE {{ exact_schema }}.t_owner2 (id int);
+          ALTER TABLE {{ exact_schema }}.t_owner1 OWNER TO {{ exact_owner }};
+          ALTER TABLE {{ exact_schema }}.t_owner2 OWNER TO {{ exact_owner }};
+
+    - name: Exact with the owner in roles revokes the privileges of the owner that are not listed
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t_owner1
+        roles: "{{ exact_owner }}"
+        state: exact
+        privs:
+          - name: t_owner1
+            privs: [SELECT]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Verify the owner only holds SELECT
+      community.postgresql.postgresql_query:
+        query: "{{ exact_owner_acl_query }}"
+      vars:
+        exact_owner_table: t_owner1
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result | map(attribute='privs') | list == ['SELECT']
+
+    - name: Exact with the owner in roles, idempotency
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t_owner1
+        roles: "{{ exact_owner }}"
+        state: exact
+        privs:
+          - name: t_owner1
+            privs: [SELECT]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    - name: The owner can still grant and revoke, ownership is independent of the ACL
+      community.postgresql.postgresql_query:
+        session_role: "{{ exact_owner }}"
+        query: |
+          GRANT INSERT ON {{ exact_schema }}.t_owner1 TO {{ exact_role2 }};
+          REVOKE INSERT ON {{ exact_schema }}.t_owner1 FROM {{ exact_role2 }};
+
+    # The table has no explicit ACL, the first run works on the default privileges of the owner.
+    # Whether the first run reports a change is shown in the debug output, only idempotency is asserted.
+    - name: Exact with the owner in roles on a table without explicit ACL, all privileges
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t_owner2
+        roles: "{{ exact_owner }}"
+        state: exact
+        privs:
+          - name: t_owner2
+            privs: [ALL]
+      register: result
+
+    - ansible.builtin.debug:
+        msg: "First run on a table without explicit ACL, changed={{ result is changed }}, queries={{ result.queries }}"
+
+    - name: Exact with the owner in roles on a table without explicit ACL, idempotency
+      community.postgresql.postgresql_privs:
+        type: table
+        schema: "{{ exact_schema }}"
+        objs: t_owner2
+        roles: "{{ exact_owner }}"
+        state: exact
+        privs:
+          - name: t_owner2
+            privs: [ALL]
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+
+  always:
+    # Cleanup
+    - name: Drop the test databases
+      community.postgresql.postgresql_db:
+        name: "{{ item }}"
+        state: absent
+        maintenance_db: postgres
+      loop:
+        - "{{ exact_db }}"
+        - "{{ exact_db2 }}"
+
+    - name: Drop the test roles
+      community.postgresql.postgresql_user:
+        name: "{{ item }}"
+        state: absent
+        login_db: postgres
+        login_user: "{{ pg_user }}"
+      loop:
+        - "{{ exact_role }}"
+        - "{{ exact_role2 }}"
+        - "{{ exact_owner }}"
