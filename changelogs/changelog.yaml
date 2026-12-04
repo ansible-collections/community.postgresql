@@ -1444,3 +1444,39 @@ releases:
     - alter-system-session-overrides.yml
     - none-as-null-in-array-args.yml
     release_date: '2026-11-27'
+  5.1.4:
+    changes:
+      bugfixes:
+      - postgresql_alter_system - accepted fractional values for memory and time parameters,
+        such as ``1.5MB`` or ``1.5min``, which failed with ``cannot be converted to
+        int`` (https://github.com/ansible-collections/community.postgresql/pull/1008).
+      - postgresql_alter_system - compared ``archive_command`` with the value the
+        server applies (``pg_settings.reset_val``, from the configuration files or
+        the command line) while ``archive_mode`` is off, as ``pg_settings`` then shows
+        it as ``(disabled)``, and reported that value in ``diff``, so setting it no
+        longer reported a change on every run (https://github.com/ansible-collections/community.postgresql/pull/1009).
+      - postgresql_alter_system - rounded memory and time values as PostgreSQL does
+        when storing them, first to a multiple of the next smaller unit when a unit
+        is given and then to a whole number of the parameter's unit, so values such
+        as ``1.0001GB`` for ``work_mem``, ``1001kB`` for ``effective_cache_size``
+        or ``1500ms`` for a parameter in seconds no longer reported a change on every
+        run (https://github.com/ansible-collections/community.postgresql/pull/1008).
+      - postgresql_publication - fix change detection for ``publish_generated_columns``
+        parameter (https://github.com/ansible-collections/community.postgresql/issues/1017)
+      - postgresql_user - compare ``configuration`` values with the form that PostgreSQL
+        stores in ``pg_roles.rolconfig``, so setting a value equivalent to the stored
+        one, such as ``search_path`` set to ``a,public`` (stored as ``a, public``)
+        or ``work_mem`` set to ``'16MB'`` with ``quote_configuration_values=false``,
+        no longer reports a change on every run (https://github.com/ansible-collections/community.postgresql/pull/1015).
+      release_summary: 'This is a patch release of the ``community.postgresql`` collection.
+
+        This changelog contains all changes to the modules and plugins in this collection
+
+        that have been made after the previous release.'
+    fragments:
+    - 1008-alter-system-unit-values.yml
+    - 1009-alter-system-archive-command-disabled.yml
+    - 1015-postgresql_user-configuration-idempotency.yml
+    - 1017-fix-postgresql_publication-change-detection-publish-generated-columns.yaml
+    - 5.1.4.yml
+    release_date: '2026-12-04'
