@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_publication - fix change detection for ``publish_generated_columns`` parameter (https://github.com/ansible-collections/community.postgresql/issues/1017)
