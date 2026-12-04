@@ -423,6 +423,217 @@
       cascade: true
 
   # Test
+  - name: postgresql_publication - create publication with default publish_generated_columns
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["CREATE PUBLICATION \"{{ test_pub }}\" FOR ALL TABLES"]
+      - result.parameters.publish_generated_columns == 'none'
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  # Check 1
+  - name: postgresql_publication - check that test publication has pubgencols none by default
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >
+        SELECT * FROM pg_publication WHERE pubname = '{{ test_pub }}'
+        AND pubgencols = 'n'
+
+  - assert:
+      that:
+      - result.rowcount == 1
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  - name: postgresql_publication - set publish_generated_columns to mixed-case NOne idempotently
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: NOne
+
+  - assert:
+      that:
+      - result is not changed
+      - result.parameters.publish_generated_columns == 'none'
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  - name: postgresql_publication - set publish_generated_columns to null idempotently
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: null
+
+  - assert:
+      that:
+      - result is not changed
+      - result.parameters.publish_generated_columns == 'none'
+    when: postgres_version_resp.stdout is version('18', '>=')    
+
+  - name: postgresql_publication - drop publication before testing stored generated columns
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      state: absent
+      cascade: true
+
+  # Test
+  - name: postgresql_publication - create publication with mixed-case publish_generated_columns
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: sToReD
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["CREATE PUBLICATION \"{{ test_pub }}\" FOR ALL TABLES WITH (publish_generated_columns = 'sToReD')"]
+      - result.parameters.publish_generated_columns == 'stored'
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  # Check 1
+  - name: postgresql_publication - check that test publication has pubgencols stored
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >
+        SELECT * FROM pg_publication WHERE pubname = '{{ test_pub }}'
+        AND pubgencols = 's'
+
+  - assert:
+      that:
+      - result.rowcount == 1
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  - name: postgresql_publication - check publish_generated_columns idempotency
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: stored
+
+  - assert:
+      that:
+      - result is not changed
+      - result.parameters.publish_generated_columns == 'stored'
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  # Test
+  - name: postgresql_publication - change mixed-case publish_generated_columns to none, check_mode
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: nOnE
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["ALTER PUBLICATION \"{{ test_pub }}\" SET (publish_generated_columns = 'nOnE')"]
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  # Check 1
+  - name: postgresql_publication - check that check_mode left pubgencols stored
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >
+        SELECT * FROM pg_publication WHERE pubname = '{{ test_pub }}'
+        AND pubgencols = 's'
+
+  - assert:
+      that:
+      - result.rowcount == 1
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  - name: postgresql_publication - change mixed-case publish_generated_columns to none
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: nOnE
+
+  - assert:
+      that:
+      - result is changed
+      - result.parameters.publish_generated_columns == 'none'
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  # Check 1
+  - name: postgresql_publication - check that test publication has pubgencols none
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >
+        SELECT * FROM pg_publication WHERE pubname = '{{ test_pub }}'
+        AND pubgencols = 'n'
+
+  - assert:
+      that:
+      - result.rowcount == 1
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  - name: postgresql_publication - back to stored publish_generated_columns for the next test
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: stored
+  
+  - name: postgresql_publication - set publish_generated_columns to null, we want none after this
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish_generated_columns: null
+
+  - assert:
+      that:
+      - result is changed
+      - result.parameters.publish_generated_columns == 'none'
+    when: postgres_version_resp.stdout is version('18', '>=')
+
+  - name: postgresql_publication - drop publication after publish_generated_columns tests
+    when: postgres_version_resp.stdout is version('18', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      state: absent
+      cascade: true
+
+  # Test
   - name: postgresql_publication - create publication with tables, owner, params
     <<: *task_parameters
     postgresql_publication:
