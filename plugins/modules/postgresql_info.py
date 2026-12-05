@@ -76,11 +76,12 @@ EXAMPLES = r'''
 # Display all info from databases hosts except settings:
 # ansible databases -m postgresql_info -a 'filter=!settings'
 
-- name: Collect PostgreSQL version and extensions
+# Extensions are part of the information about each database
+- name: Collect PostgreSQL version and databases info, extensions included
   become: true
   become_user: postgres
   community.postgresql.postgresql_info:
-    filter: ver*,ext*
+    filter: ver*,dat*
 
 - name: Collect all info except settings and roles
   become: true
@@ -123,13 +124,15 @@ databases:
   type: dict
 repl_slots:
   description:
-  - Replication slots (available in 9.4 and later).
-  returned: if existent
+  - Information about replication slots, by slot name.
+  - Empty when there are no replication slots, or when I(filter) excludes this subset.
+  returned: success
   type: dict
 replications:
   description:
   - Information about the current replications by process PIDs.
-  returned: if pg_stat_replication view existent
+  - Empty when there are no replication connections, or when I(filter) excludes this subset.
+  returned: success
   type: dict
 tablespaces:
   description:
@@ -143,7 +146,7 @@ roles:
   type: dict
 pending_restart_settings:
   description:
-  - List of changed settings that will take effect upon restart .
+  - List of changed settings that will take effect upon restart.
   returned: success
   type: list
 settings:
