@@ -1,0 +1,3 @@
+bugfixes:
+  - postgresql_ext - no longer failed with ``Extension ... is not available`` or ``no default_version available in extension control file`` when dropping an extension, or when keeping an installed extension without ``version``, while the extension was not available on the server or its control file had no ``default_version`` (https://github.com/ansible-collections/community.postgresql/pull/1028).
+  - postgresql_ext - no longer returned the default version of the extension as ``version`` in check mode when only ``comment`` changed on an extension installed at another version (https://github.com/ansible-collections/community.postgresql/pull/1028).
