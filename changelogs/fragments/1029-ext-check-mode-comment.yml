@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_ext - compared ``comment`` in check mode with the comment of the extension control file, which ``CREATE EXTENSION`` sets, when the extension was not installed, so the task no longer failed with ``'NoneType' object is not subscriptable`` (https://github.com/ansible-collections/community.postgresql/pull/1029).
