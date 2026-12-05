@@ -510,24 +510,9 @@ class PgClusterInfo(object):
 
         set_dict = {}
         for i in res:
-            val_in_bytes = None
             setting = i["setting"]
-            if i["unit"]:
-                unit = i["unit"]
-            else:
-                unit = ''
-
-            if unit == 'kB':
-                val_in_bytes = int(setting) * 1024
-
-            elif unit == '8kB':
-                val_in_bytes = int(setting) * 1024 * 8
-
-            elif unit == 'MB':
-                val_in_bytes = int(setting) * 1024 * 1024
-
-            if val_in_bytes is not None and val_in_bytes < 0:
-                val_in_bytes = 0
+            unit = i["unit"] if i["unit"] else ''
+            val_in_bytes = get_val_in_bytes(setting, unit)
 
             setting_name = i["name"]
             pretty_val = self.__get_pretty_val(setting_name)
@@ -725,6 +710,29 @@ class PgClusterInfo(object):
         # Should be executed right after logging in
         # https://github.com/ansible-collections/community.postgresql/issues/794
         return self.__exec_sql('SELECT current_database() AS db')[0]['db']
+
+
+def get_val_in_bytes(setting, unit):
+    """Return the value of a memory parameter in bytes, or None for other parameters.
+
+    pg_settings shows the memory units B, kB and MB, and block sizes such as 8kB
+    (BLCKSZ and XLOG_BLCKSZ, which depend on how the server was built).
+    Negative values, which mean that a feature is disabled or unlimited, give 0.
+
+    Args:
+        setting (str) -- the parameter's value, as pg_settings.setting shows it.
+        unit (str) -- the parameter's unit, as pg_settings.unit shows it, or ''.
+    """
+    match = re.match(r'^([0-9]*)(B|kB|MB)$', unit)
+    if not match:
+        return None
+
+    multiplier = {'B': 1, 'kB': 1024, 'MB': 1024 * 1024}[match.group(2)]
+    if match.group(1):
+        multiplier *= int(match.group(1))
+
+    return max(int(setting) * multiplier, 0)
+
 
 # ===========================================
 # Module execution.
