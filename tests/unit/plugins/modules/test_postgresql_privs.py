@@ -396,7 +396,7 @@ def test_manipulate_exact_maintain_needs_pg17(monkeypatch):
 
 
 def test_build_acl_query_parameter_lowercase():
-    _, params = postgresql_privs.build_acl_query('parameter', None, 'Primary_Conninfo')
+    params = postgresql_privs.build_acl_query('parameter', None, 'Primary_Conninfo')[1]
     assert params == ('primary_conninfo',)
 
 
