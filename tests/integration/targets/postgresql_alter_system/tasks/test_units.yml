@@ -1,0 +1,128 @@
+####################################################################
+# WARNING: These are designed specifically for Ansible tests       #
+# and should not be used as examples of how to write Ansible roles #
+####################################################################
+
+# PostgreSQL accepts fractional values for memory and time parameters.
+# A value with a unit is first rounded to a multiple of the next smaller unit,
+# then integer parameters keep a whole number of their unit, e.g.
+# 1.0001GB is stored as 1048576kB, not 1048681kB.
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: postgres
+    # value: passed to the module; setting: expected in pg_settings;
+    # same: another value that PostgreSQL stores the same way
+    test_values:
+    - {param: min_parallel_table_scan_size, value: '1001kB', setting: '125', same: '1000kB'}
+    - {param: autovacuum_naptime, value: '1500ms', setting: '2', same: '2s'}
+    - {param: checkpoint_timeout, value: '1.5min', setting: '90', same: '90s'}
+    - {param: work_mem, value: '1.0001GB', setting: '1048576', same: '1GB'}
+    - {param: gin_pending_list_limit, value: '1001.4999kB', setting: '1002', same: '1002kB'}
+    - {param: effective_cache_size, value: '1003.9999kB', setting: '126', same: '1008kB'}
+    - {param: lock_timeout, value: '1.4999min', setting: '90000', same: '90s'}
+    - {param: vacuum_cost_delay, value: '1.0004ms', setting: '1', same: '1ms'}
+
+  block:
+  - name: Set the values in check mode
+    <<: *task_parameters
+    check_mode: true
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+    loop: '{{ test_values }}'
+
+  - name: Check the result
+    assert:
+      that:
+      - item is changed
+      - item.executed_queries == ["ALTER SYSTEM SET " ~ item.item.param ~ " = '" ~ item.item.value ~ "'", "SELECT pg_reload_conf()"]
+    loop: '{{ result.results }}'
+
+  - name: Read the settings
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT setting FROM pg_catalog.pg_settings WHERE name = %(name)s"
+      named_args:
+        name: '{{ item.param }}'
+    loop: '{{ test_values }}'
+
+  - name: Check nothing has changed
+    assert:
+      that:
+      - item.query_result[0]["setting"] != item.item.setting
+    loop: '{{ result.results }}'
+
+  - name: Set the values
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+    loop: '{{ test_values }}'
+
+  - name: Check the result
+    assert:
+      that:
+      - item is changed
+    loop: '{{ result.results }}'
+
+  - name: Read the settings
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT setting FROM pg_catalog.pg_settings WHERE name = %(name)s"
+      named_args:
+        name: '{{ item.param }}'
+    loop: '{{ test_values }}'
+
+  - name: Check the settings
+    assert:
+      that:
+      - item.query_result[0]["setting"] == item.item.setting
+    loop: '{{ result.results }}'
+
+  - name: Set the same values again
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+    loop: '{{ test_values }}'
+
+  - name: Check idempotence
+    assert:
+      that:
+      - item is not changed
+      - item.executed_queries == []
+    loop: '{{ result.results }}'
+
+  - name: Set values that PostgreSQL stores the same way
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.same }}'
+    loop: '{{ test_values }}'
+
+  - name: Check idempotence
+    assert:
+      that:
+      - item is not changed
+      - item.executed_queries == []
+    loop: '{{ result.results }}'
+
+  always:
+  - name: Reset the params
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item }}'
+      value: _RESET
+    loop: "{{ test_values | map(attribute='param') | list }}"
