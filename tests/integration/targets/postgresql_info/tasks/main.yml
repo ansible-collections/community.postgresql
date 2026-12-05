@@ -8,3 +8,6 @@
 
 # Initial CI tests of postgresql_info module
 - import_tasks: postgresql_info_initial.yml
+
+# Tests of the connection to each database
+- import_tasks: postgresql_info_connection.yml
