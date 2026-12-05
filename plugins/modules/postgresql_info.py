@@ -118,7 +118,9 @@ in_recovery:
   type: bool
   sample: false
 databases:
-  description: Information about databases.
+  description:
+  - Information about databases.
+  - In the subscriptions of each database, a password in C(subconninfo) is masked as C(********).
   returned: success
   type: dict
 repl_slots:
@@ -359,6 +361,8 @@ class PgClusterInfo(object):
                 subscr_info[elem['dbname']][elem['subname']] = {}
 
                 for key, val in elem.items():
+                    if key == 'subconninfo' and val:
+                        val = mask_conninfo_password(val)
                     if key not in ('subname', 'dbname'):
                         subscr_info[elem['dbname']][elem['subname']][key] = val
 
@@ -729,6 +733,39 @@ class PgClusterInfo(object):
 # ===========================================
 # Module execution.
 #
+
+
+PASSWORD_MASK = '********'
+
+
+def mask_conninfo_password(conninfo):
+    """Return a libpq connection string with the value of any non-empty password masked.
+
+    Both formats that libpq accepts are handled, as its parser reads them:
+    keyword/value pairs, where a value is either quoted with single quotes or
+    ends at the first whitespace, and backslash escapes the next character;
+    and URIs, with the password between the first ':' and the '@' of the user
+    information, or in a 'password' query parameter. The rest of the string is
+    kept as it is.
+
+    Args:
+        conninfo (str) -- connection string, such as pg_subscription.subconninfo.
+    """
+    uri = re.match(r'(postgres(?:ql)?://)([^@/]*@)?(.*)\Z', conninfo, re.DOTALL)
+    if uri:
+        prefix, userinfo, rest = uri.groups()
+        if userinfo and ':' in userinfo and userinfo.split(':', 1)[1] != '@':
+            userinfo = userinfo.split(':', 1)[0] + ':' + PASSWORD_MASK + '@'
+        rest = re.sub(r'([?&]password=)[^&]+', r'\g<1>' + PASSWORD_MASK, rest)
+        return prefix + (userinfo or '') + rest
+
+    def mask_pair(match):
+        if match.group(2) != 'password' or match.group(3) in ('', "''"):
+            return match.group(0)
+        return match.group(1) + PASSWORD_MASK
+
+    return re.sub(r"""(\s*([^=\s]+)\s*=\s*)('(?:[^'\\]|\\.)*'|(?:[^\s\\]|\\.)*)""",
+                  mask_pair, conninfo, flags=re.DOTALL)
 
 
 def main():

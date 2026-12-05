@@ -126,6 +126,80 @@
       - result.tablespaces is defined
       - result.roles is defined
 
+  - name: postgresql_info - check that the subscription password is masked
+    assert:
+      that:
+      - result.databases[test_db]['subscriptions'][test_subscription]['subconninfo'] is search('password=\*{8}( |$)')
+      - replication_pass not in result.databases[test_db]['subscriptions'][test_subscription]['subconninfo']
+      - result.databases[test_db]['subscriptions'][test_subscription]['subconninfo'] is search('user=' ~ replication_role)
+
+  - name: postgresql_info - check that the stored connection string keeps the password
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      query: SELECT subconninfo FROM pg_catalog.pg_subscription WHERE subname = %s
+      positional_args:
+      - '{{ test_subscription }}'
+    register: stored_conninfo
+
+  - assert:
+      that:
+      - stored_conninfo.query_result[0].subconninfo is search('password=' ~ replication_pass)
+
+  - name: postgresql_info - create a subscription with a URI connection string
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      login_db: '{{ test_db }}'
+      autocommit: true
+      query: >-
+        CREATE SUBSCRIPTION test_uri
+        CONNECTION 'postgresql://{{ replication_role }}:{{ replication_pass | urlencode }}@127.0.0.1:{{ primary_port }}/{{ test_db }}'
+        PUBLICATION {{ test_pub }} WITH (connect = false, slot_name = NONE)
+    register: create_uri_subscription
+
+  - name: postgresql_info - get the subscription with a URI connection string
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      filter: databases
+    register: uri_info
+
+  - name: postgresql_info - check that the password of the URI is masked
+    assert:
+      that:
+      - uri_info is not changed
+      - uri_info.databases[test_db]['subscriptions']['test_uri']['subconninfo'] ==
+        'postgresql://' ~ replication_role ~ ':********@127.0.0.1:' ~ primary_port ~ '/' ~ test_db
+
+  - name: postgresql_info - get the subscription with a URI connection string in check mode
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      filter: databases
+    check_mode: true
+    register: uri_info
+
+  - name: postgresql_info - check that the password of the URI is masked in check mode
+    assert:
+      that:
+      - uri_info is not changed
+      - uri_info.databases[test_db]['subscriptions']['test_uri']['subconninfo'] is search(':\*{8}@')
+
+  - name: postgresql_info - drop the subscription with a URI connection string
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      login_db: '{{ test_db }}'
+      autocommit: true
+      query: DROP SUBSCRIPTION test_uri
+    register: drop_uri_subscription
+
   - name: Set full server version as X.Y.Z
     set_fact:
       version_full: '{{ result.version.major }}.{{ result.version.minor }}.{{ result.version.patch }}'
