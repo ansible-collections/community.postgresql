@@ -1,0 +1,76 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# Tests of settings.<name>.val_in_bytes for every memory unit of pg_settings.
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: '{{ db_default }}'
+      login_port: '{{ primary_port }}'
+
+  block:
+
+  - name: postgresql_info - collect the settings
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: settings
+
+  - name: postgresql_info - check that the settings are collected
+    assert:
+      that:
+      - result is not changed
+      - result.settings | length > 0
+
+  - name: postgresql_info - memory parameters in bytes, as PostgreSQL shows them
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT name, unit, greatest(setting::bigint * CASE unit
+          WHEN 'B' THEN 1 WHEN 'kB' THEN 1024 WHEN 'MB' THEN 1048576
+          ELSE regexp_replace(unit, 'kB$', '')::bigint * 1024 END, 0) AS bytes
+        FROM pg_catalog.pg_settings
+        WHERE unit ~ '^[0-9]*(B|kB|MB)$'
+    register: memory_settings
+
+  - name: postgresql_info - check that parameters in bytes exist on this server
+    assert:
+      that:
+      - memory_settings.query_result | selectattr('unit', 'equalto', 'B') | list | length > 0
+
+  - name: postgresql_info - check val_in_bytes of every memory parameter
+    assert:
+      that:
+      - result.settings[item.name].val_in_bytes == item.bytes
+      quiet: true
+    loop: '{{ memory_settings.query_result }}'
+    loop_control:
+      label: '{{ item.name }} ({{ item.unit }})'
+
+  - name: postgresql_info - collect the settings in check mode
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: settings
+    check_mode: true
+
+  - name: postgresql_info - check val_in_bytes in check mode
+    assert:
+      that:
+      - result is not changed
+      - result.settings[item.name].val_in_bytes == item.bytes
+      quiet: true
+    loop: '{{ memory_settings.query_result }}'
+    loop_control:
+      label: '{{ item.name }} ({{ item.unit }})'
+
+  - name: postgresql_info - check that parameters without a memory unit have no val_in_bytes
+    assert:
+      that:
+      - result.settings.max_connections.val_in_bytes is not defined
+      - result.settings.statement_timeout.val_in_bytes is not defined
