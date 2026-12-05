@@ -90,6 +90,9 @@ options:
     description:
     - Sets a comment on the extension.
     - To reset the comment, pass an empty string.
+    - C(CREATE EXTENSION) sets the comment of the extension control file, so
+      for an extension that is created, also in check mode, I(comment) is
+      compared with that comment.
     type: str
     version_added: '3.3.0'
 
@@ -356,6 +359,28 @@ def ext_get_versions(cursor, ext):
     return (current_version, default_version, available_versions)
 
 
+def ext_get_control_comment(cursor, ext):
+    """
+    Get the comment of the extension control file.
+
+    CREATE EXTENSION sets this comment on the extension it creates.
+
+    Return the comment (str), or None if the control file has no comment
+    or the extension is not available on the server.
+
+    Args:
+      cursor (cursor) -- cursor object of psycopg library
+      ext (str) -- extension name
+    """
+    query = ("SELECT comment FROM pg_catalog.pg_available_extensions "
+             "WHERE name = %(ext)s")
+
+    cursor.execute(query, {'ext': ext})
+    res = cursor.fetchone()
+
+    return res["comment"] if res else None
+
+
 def ext_valid_update_path(cursor, ext, current_version, version):
     """
     Check to see if the installed extension version has a valid update
@@ -519,7 +544,12 @@ def main():
                         module.fail_json(msg="Extension %s is not available" % ext)
 
             if comment is not None:
-                current_comment = get_comment(cursor, 'extension', ext)
+                if curr_version or not module.check_mode:
+                    current_comment = get_comment(cursor, 'extension', ext)
+                else:
+                    # In check mode the extension is not created: compare with
+                    # the comment that CREATE EXTENSION would set.
+                    current_comment = ext_get_control_comment(cursor, ext)
                 # For the resetting comment feature (comment: '') to work correctly
                 current_comment = current_comment if current_comment is not None else ''
                 if comment != current_comment:
