@@ -640,11 +640,18 @@ def db_restore(module, target, target_opts="",
         env = os.environ.copy()
         if password:
             env["PGPASSWORD"] = password
-        p1 = subprocess.Popen([comp_prog_path, target], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        p2 = subprocess.Popen(cmd, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True, env=env)
-        (stdout2, stderr2) = p2.communicate()
-        p1.stdout.close()
-        p1.wait()
+        # Pass the dump on stdin: zcat on macOS looks for "<target>.Z"
+        # when it gets a file name.
+        try:
+            source = open(target, 'rb')
+        except (IOError, OSError) as e:
+            return 1, '', to_native(e), 'cmd: ****'
+        with source:
+            p1 = subprocess.Popen([comp_prog_path], stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p2 = subprocess.Popen(cmd, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True, env=env)
+            (stdout2, stderr2) = p2.communicate()
+            p1.stdout.close()
+            p1.wait()
         # Check the restore program first: when it exits early (bad option,
         # failed login), the decompressor is killed by SIGPIPE and has
         # nothing useful on stderr, so its result would hide the real error.

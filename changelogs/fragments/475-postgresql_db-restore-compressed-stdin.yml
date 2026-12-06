@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_db - pass compressed dumps to the decompressor on stdin when restoring, so restoring a ``.gz`` dump no longer fails on macOS, where ``zcat`` looks for a ``.Z`` file (https://github.com/ansible-collections/community.postgresql/issues/475).

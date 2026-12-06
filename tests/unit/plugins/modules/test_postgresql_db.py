@@ -15,7 +15,13 @@ elif sys.version_info[0] == 2:
     from ansible_collections.community.postgresql.plugins.modules import postgresql_db
 
 
-def _run_compressed_restore(mocker, monkeypatch, password):
+def _dump_file(tmp_path):
+    target = tmp_path / "dump.sql.gz"
+    target.write_bytes(b"compressed")
+    return str(target)
+
+
+def _run_compressed_restore(mocker, monkeypatch, tmp_path, password):
     monkeypatch.setenv("PGSSLMODE", "verify-full")
     module = mocker.MagicMock()
     module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
@@ -25,7 +31,7 @@ def _run_compressed_restore(mocker, monkeypatch, password):
     proc.returncode = 0
     popen = mocker.patch.object(postgresql_db.subprocess, "Popen", return_value=proc)
 
-    rc = postgresql_db.db_restore(module, "/tmp/dump.sql.gz", db="test",
+    rc = postgresql_db.db_restore(module, _dump_file(tmp_path), db="test",
                                   user="postgres", password=password)[0]
     assert rc == 0
 
@@ -33,19 +39,19 @@ def _run_compressed_restore(mocker, monkeypatch, password):
     return popen.call_args_list[1][1]["env"]
 
 
-def test_db_restore_compressed_keeps_environment_with_password(mocker, monkeypatch):
-    env = _run_compressed_restore(mocker, monkeypatch, password="secret")
+def test_db_restore_compressed_keeps_environment_with_password(mocker, monkeypatch, tmp_path):
+    env = _run_compressed_restore(mocker, monkeypatch, tmp_path, password="secret")
     assert env["PGPASSWORD"] == "secret"
     assert env["PGSSLMODE"] == "verify-full"
 
 
-def test_db_restore_compressed_keeps_environment_without_password(mocker, monkeypatch):
-    env = _run_compressed_restore(mocker, monkeypatch, password=None)
+def test_db_restore_compressed_keeps_environment_without_password(mocker, monkeypatch, tmp_path):
+    env = _run_compressed_restore(mocker, monkeypatch, tmp_path, password=None)
     assert "PGPASSWORD" not in env
     assert env["PGSSLMODE"] == "verify-full"
 
 
-def _run_failed_compressed_restore(mocker, decompressor_rc, decompressor_err, restore_rc, restore_err):
+def _run_failed_compressed_restore(mocker, tmp_path, decompressor_rc, decompressor_err, restore_rc, restore_err):
     module = mocker.MagicMock()
     module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
 
@@ -57,21 +63,57 @@ def _run_failed_compressed_restore(mocker, decompressor_rc, decompressor_err, re
     restore.returncode = restore_rc
     mocker.patch.object(postgresql_db.subprocess, "Popen", side_effect=[decompressor, restore])
 
-    rc, dummy, stderr, dummy = postgresql_db.db_restore(module, "/tmp/dump.sql.gz", db="test")
+    rc, dummy, stderr, dummy = postgresql_db.db_restore(module, _dump_file(tmp_path), db="test")
     return rc, stderr
 
 
-def test_db_restore_compressed_reports_restore_error_over_sigpipe(mocker):
+def test_db_restore_compressed_reports_restore_error_over_sigpipe(mocker, tmp_path):
     # psql exits before reading stdin, so zcat is killed by SIGPIPE (-13)
     # with an empty stderr. The psql error is the one to report.
     rc, stderr = _run_failed_compressed_restore(
-        mocker, -13, b"", 1, b"psql: error: unrecognized option '--verbose'\n")
+        mocker, tmp_path, -13, b"", 1, b"psql: error: unrecognized option '--verbose'\n")
     assert rc == 1
     assert stderr == b"psql: error: unrecognized option '--verbose'\n"
 
 
-def test_db_restore_compressed_reports_decompressor_error(mocker):
+def test_db_restore_compressed_reports_decompressor_error(mocker, tmp_path):
     rc, stderr = _run_failed_compressed_restore(
-        mocker, 1, b"gzip: /tmp/dump.sql.gz: unexpected end of file\n", 0, b"")
+        mocker, tmp_path, 1, b"gzip: /tmp/dump.sql.gz: unexpected end of file\n", 0, b"")
     assert rc == 1
     assert stderr == b"gzip: /tmp/dump.sql.gz: unexpected end of file\n"
+
+
+def test_db_restore_compressed_reads_dump_from_stdin(mocker, tmp_path):
+    # zcat on macOS looks for "<name>.Z" when given a file name,
+    # so the dump must be passed on stdin.
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
+    target = _dump_file(tmp_path)
+
+    stdin_data = []
+
+    def popen(args, **kwargs):
+        if args == ["/usr/bin/zcat"]:
+            stdin_data.append(kwargs["stdin"].read())
+        proc = mocker.MagicMock()
+        proc.communicate.return_value = (b"", b"")
+        proc.returncode = 0
+        return proc
+
+    popen_mock = mocker.patch.object(postgresql_db.subprocess, "Popen", side_effect=popen)
+
+    rc = postgresql_db.db_restore(module, target, db="test")[0]
+    assert rc == 0
+    assert popen_mock.call_args_list[0][0][0] == ["/usr/bin/zcat"]
+    assert stdin_data == [b"compressed"]
+
+
+def test_db_restore_compressed_missing_dump(mocker, tmp_path):
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
+    popen_mock = mocker.patch.object(postgresql_db.subprocess, "Popen")
+
+    rc, dummy, stderr, dummy = postgresql_db.db_restore(module, str(tmp_path / "missing.sql.gz"), db="test")
+    assert rc == 1
+    assert "missing.sql.gz" in stderr
+    assert popen_mock.call_count == 0
