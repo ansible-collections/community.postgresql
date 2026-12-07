@@ -483,6 +483,60 @@
       - result.query_result[0].same_int
       - result.query_result[0].null_pos == 2
 
+  ####################################################
+  # Lists of lists passed as multidimensional arrays
+  - name: Pass lists of lists by positional_args
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT %s::int[] = ARRAY[[1, 2], [3, 4]] AS same_int,
+               %s::text[] = ARRAY[['a', 'b'], ['c', NULL]] AS same_text,
+               array_ndims(%s::int[]) AS ndims
+      positional_args:
+      - [[1, 2], [3, 4]]
+      - [['a', 'b'], ['c', null]]
+      - [[1, 2], [3, 4]]
+    register: result
+
+  - assert:
+      that:
+      - result is not changed
+      - result.query_result[0].same_int
+      - result.query_result[0].same_text
+      - result.query_result[0].ndims == 2
+
+  - name: Pass a list of lists by named_args
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT %(val)s::text[] = ARRAY[['a b', 'c,d'], ['{e}', 'f']] AS same
+      named_args:
+        val: [['a b', 'c,d'], ['{e}', 'f']]
+    register: result
+
+  - assert:
+      that:
+      - result.query_result[0].same
+
+  - name: Pass a list that only wraps another list, as a one-dimensional array
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT %s::text[] = ARRAY['a', 'b'] AS same, array_ndims(%s::text[]) AS ndims
+      positional_args:
+      - [['a', 'b']]
+      - [['a', 'b']]
+    register: result
+
+  - assert:
+      that:
+      - result.query_result[0].same
+      - result.query_result[0].ndims == 1
+
   - name: postgresql_query - test trust_input parameter
     become_user: '{{ pg_user }}'
     become: true
