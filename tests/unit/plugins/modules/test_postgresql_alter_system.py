@@ -355,6 +355,19 @@ def test_to_float_fail(m_ansible_module):
     ('1MB', '8kB', 1048576),
     ('1GB', 'B', 1073741824),
     ('1TB', 'MB', 1099511627776),
+    # Fractional values are accepted
+    ('1.5MB', 'kB', 1572864),
+    ('0.5GB', 'MB', 536870912),
+    ('1.5', 'MB', 2097152),
+    # Rounded to a whole number of the unit of the parameter
+    ('1001kB', '8kB', 1024000),
+    ('1020kB', '8kB', 1048576),
+    ('1500B', 'kB', 1024),
+    # With a unit, rounded first to a multiple of the next smaller unit
+    ('1.0001GB', 'kB', 1073741824),
+    ('1001.4999kB', 'kB', 1026048),
+    ('1001.4999', 'kB', 1025024),
+    ('1003.9999kB', '8kB', 1032192),
 ]
 )
 def test_value_mem(m_ansible_module, value, default_unit, expected_normalized):
@@ -373,17 +386,29 @@ def test_value_mem(m_ansible_module, value, default_unit, expected_normalized):
     ('1h', 'ms', 3600000000),
     ('1d', 'ms', 86400000000),
     ('1', 's', 1000000),
-    ('1ms', 's', 1000),
+    ('1ms', 's', 0),
     ('1s', 's', 1000000),
     ('1min', 's', 60000000),
     ('1h', 's', 3600000000),
     ('1d', 's', 86400000000),
     ('1', 'min', 60000000),
     ('1min', 'min', 60000000),
-    ('1ms', 'min', 1000),
-    ('1s', 'min', 1000000),
+    ('1ms', 'min', 0),
+    ('1s', 'min', 0),
     ('1h', 'min', 3600000000),
     ('1d', 'min', 86400000000),
+    # Fractional values are accepted
+    ('1.5min', 's', 90000000),
+    ('1.5s', 'ms', 1500000),
+    ('0.5h', 'min', 1800000000),
+    # Rounded to a whole number of the unit of the parameter
+    ('1500ms', 's', 2000000),
+    ('1400ms', 's', 1000000),
+    ('90s', 'min', 120000000),
+    ('-1', 's', -1),
+    # With a unit, rounded first to a multiple of the next smaller unit
+    ('1.4999min', 'ms', 90000000),
+    ('1.4999', 's', 1000000),
 ]
 )
 def test_value_time(m_ansible_module, value, default_unit, expected_normalized):
@@ -408,13 +433,34 @@ def test_value_time_real(m_ansible_module, value, default_unit, expected_normali
     assert obj.normalized == pytest.approx(expected_normalized)
 
 
-def test_value_time_integer_rejects_fraction(m_ansible_module):
-    try:
-        ValueTime(m_ansible_module, 'param', '0.5', 'ms', None)
-    except Exception:
-        # The mocked fail_json does not exit, so the conversion goes on with None
-        pass
-    assert m_ansible_module.err_msg == 'Value 0.5 cannot be converted to int'
+MEM_UNITS = ValueMem.UNITS
+MEM_SIZES = ValueMem.UNIT_TO_BYTES
+TIME_UNITS = ValueTime.UNITS
+TIME_SIZES = ValueTime.UNIT_TO_MICROSECONDS
+
+
+@pytest.mark.parametrize('num_value,unit,param_unit,has_unit,is_real,units,sizes,expected', [
+    # Without a unit: only the final rounding, halves to even
+    (2.5, 'kB', 'kB', False, False, MEM_UNITS, MEM_SIZES, 2),
+    (3.5, 'kB', 'kB', False, False, MEM_UNITS, MEM_SIZES, 4),
+    (0.123456789, 'ms', 'ms', False, True, TIME_UNITS, TIME_SIZES, 0.123457),
+    # With a unit: first to a multiple of the next smaller unit
+    (1.0001, 'GB', 'kB', True, False, MEM_UNITS, MEM_SIZES, 1048576),
+    (1001.4999, 'kB', 'kB', True, False, MEM_UNITS, MEM_SIZES, 1002),
+    (1003.9999, 'kB', '8kB', True, False, MEM_UNITS, MEM_SIZES, 126),
+    (1001, 'kB', '8kB', True, False, MEM_UNITS, MEM_SIZES, 125),
+    (1.4999, 'min', 'ms', True, False, TIME_UNITS, TIME_SIZES, 90000),
+    (1500, 'ms', 's', True, False, TIME_UNITS, TIME_SIZES, 2),
+    (1.0004, 'ms', 'ms', True, True, TIME_UNITS, TIME_SIZES, 1.0),
+    # The smallest unit has no smaller one
+    (1500.4, 'B', 'kB', True, False, MEM_UNITS, MEM_SIZES, 1),
+    (500.4, 'us', 'ms', True, True, TIME_UNITS, TIME_SIZES, 0.5004),
+]
+)
+def test_to_param_unit(num_value, unit, param_unit, has_unit, is_real, units, sizes, expected):
+    result = postgresql_alter_system.to_param_unit(num_value, unit, param_unit, has_unit, is_real, units, sizes)
+    assert result == expected
+    assert isinstance(result, float if is_real else int)
 
 
 @pytest.mark.parametrize('value', [
