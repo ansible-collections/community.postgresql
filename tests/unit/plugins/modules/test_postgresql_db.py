@@ -10,6 +10,13 @@ __metaclass__ = type
 import shlex
 import sys
 
+import pytest
+
+try:
+    from shutil import which as find_executable
+except ImportError:
+    from distutils.spawn import find_executable
+
 if sys.version_info[0] == 3:
     from plugins.modules import postgresql_db
 elif sys.version_info[0] == 2:
@@ -56,45 +63,54 @@ def _run_failed_compressed_restore(mocker, tmp_path, decompressor_rc, decompress
     module = mocker.MagicMock()
     module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
 
-    decompressor = mocker.MagicMock()
-    decompressor.returncode = decompressor_rc
-    decompressor.stderr.read.return_value = decompressor_err
-    restore = mocker.MagicMock()
-    restore.communicate.return_value = (b"", restore_err)
-    restore.returncode = restore_rc
-    mocker.patch.object(postgresql_db.subprocess, "Popen", side_effect=[decompressor, restore])
+    def popen(args, **kwargs):
+        proc = mocker.MagicMock()
+        if args == ["/usr/bin/zcat"]:
+            kwargs["stderr"].write(decompressor_err)
+            proc.returncode = decompressor_rc
+        else:
+            proc.communicate.return_value = (b"", restore_err)
+            proc.returncode = restore_rc
+        return proc
 
-    rc, dummy, stderr, dummy = postgresql_db.db_restore(module, _dump_file(tmp_path), db="test")
-    return rc, stderr
+    mocker.patch.object(postgresql_db.subprocess, "Popen", side_effect=popen)
+
+    target = _dump_file(tmp_path)
+    rc, dummy, stderr, dummy = postgresql_db.db_restore(module, target, db="test")
+    return rc, stderr, target
 
 
 def test_db_restore_compressed_reports_restore_error_over_sigpipe(mocker, tmp_path):
     # psql exits before reading stdin, so zcat is killed by SIGPIPE (-13)
     # with an empty stderr. The psql error is the one to report.
-    rc, stderr = _run_failed_compressed_restore(
+    rc, stderr, dummy = _run_failed_compressed_restore(
         mocker, tmp_path, -13, b"", 1, b"psql: error: unrecognized option '--verbose'\n")
     assert rc == 1
     assert stderr == b"psql: error: unrecognized option '--verbose'\n"
 
 
 def test_db_restore_compressed_reports_decompressor_error(mocker, tmp_path):
-    rc, stderr = _run_failed_compressed_restore(
-        mocker, tmp_path, 1, b"gzip: /tmp/dump.sql.gz: unexpected end of file\n", 0, b"")
+    # The decompressor reads stdin, so a real one can only name "stdin".
+    # The error must name the dump file.
+    rc, stderr, target = _run_failed_compressed_restore(
+        mocker, tmp_path, 1, b"gzip: stdin: not in gzip format\n", 0, b"")
     assert rc == 1
-    assert stderr == b"gzip: /tmp/dump.sql.gz: unexpected end of file\n"
+    assert stderr == "Failed to decompress {0}: gzip: stdin: not in gzip format".format(target)
 
 
-def test_db_restore_compressed_reads_dump_from_stdin(mocker, tmp_path):
-    # zcat on macOS looks for "<name>.Z" when given a file name,
-    # so the dump must be passed on stdin.
+@pytest.mark.parametrize("ext, prog", [(".gz", "zcat"), (".bz2", "bzcat"), (".xz", "xzcat")])
+def test_db_restore_compressed_reads_dump_from_stdin(mocker, tmp_path, ext, prog):
+    # zcat on macOS looks for "<name>.Z" when given a file name, so every
+    # decompressor gets the dump on stdin.
     module = mocker.MagicMock()
     module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
-    target = _dump_file(tmp_path)
+    target = tmp_path / ("dump.sql" + ext)
+    target.write_bytes(b"compressed")
 
     stdin_data = []
 
     def popen(args, **kwargs):
-        if args == ["/usr/bin/zcat"]:
+        if args == ["/usr/bin/" + prog]:
             stdin_data.append(kwargs["stdin"].read())
         proc = mocker.MagicMock()
         proc.communicate.return_value = (b"", b"")
@@ -103,10 +119,39 @@ def test_db_restore_compressed_reads_dump_from_stdin(mocker, tmp_path):
 
     popen_mock = mocker.patch.object(postgresql_db.subprocess, "Popen", side_effect=popen)
 
-    rc = postgresql_db.db_restore(module, target, db="test")[0]
+    rc = postgresql_db.db_restore(module, str(target), db="test")[0]
     assert rc == 0
-    assert popen_mock.call_args_list[0][0][0] == ["/usr/bin/zcat"]
+    assert popen_mock.call_args_list[0][0][0] == ["/usr/bin/" + prog]
     assert stdin_data == [b"compressed"]
+
+
+@pytest.mark.parametrize("ext, prog, module_name", [
+    (".gz", "zcat", "gzip"), (".bz2", "bzcat", "bz2"), (".xz", "xzcat", "lzma")])
+def test_db_restore_compressed_real_decompressor(mocker, tmp_path, ext, prog, module_name):
+    # Run the real decompressor, with a stub in place of psql that
+    # records what it reads.
+    prog_path = find_executable(prog)
+    if not prog_path:
+        pytest.skip("{0} is not installed".format(prog))
+    compress = __import__(module_name).compress
+    restored = tmp_path / "restored.sql"
+    psql = tmp_path / "psql"
+    psql.write_text(u"#!/bin/sh\ncat > {0}\n".format(restored))
+    psql.chmod(0o755)
+    paths = {prog: prog_path, "psql": str(psql)}
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: paths[name]
+
+    target = tmp_path / ("dump.sql" + ext)
+    target.write_bytes(compress(b"SELECT 1;\n"))
+    rc, dummy, stderr, dummy = postgresql_db.db_restore(module, str(target))
+    assert rc == 0, stderr
+    assert restored.read_bytes() == b"SELECT 1;\n"
+
+    target.write_bytes(b"not compressed")
+    rc, dummy, stderr, dummy = postgresql_db.db_restore(module, str(target))
+    assert rc != 0
+    assert stderr.startswith("Failed to decompress {0}: ".format(target))
 
 
 def test_db_restore_compressed_missing_dump(mocker, tmp_path):
