@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_query - ``CREATE TABLE AS``, ``SELECT INTO`` and ``CREATE MATERIALIZED VIEW`` no longer reported ``changed=false``, and a ``MERGE`` that affected no rows no longer reported ``changed=true`` (https://github.com/ansible-collections/community.postgresql/pull/1038).
