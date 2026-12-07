@@ -312,6 +312,165 @@
       - result.statusmessage == 'VACUUM'
       - result.query_result == {}
 
+  ######################################################################
+  # Change detection for statements whose command tag is "SELECT <rows>"
+  # but which create a relation, and for MERGE
+  - name: Drop the relations created by the tests below
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query:
+      - DROP TABLE IF EXISTS query_ctas, query_ctas_empty, query_select_into, query_merge
+      - DROP MATERIALIZED VIEW IF EXISTS query_matview
+
+  - name: Create a table with CREATE TABLE AS
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: CREATE TABLE query_ctas AS SELECT 1 AS id
+    register: result
+
+  - assert:
+      that:
+      - result is changed
+      - result.statusmessage == 'SELECT 1'
+      - result.query_result == {}
+
+  - name: Create a table with CREATE TABLE AS from a query without rows
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: CREATE TABLE query_ctas_empty AS SELECT 1 AS id WHERE false
+    register: result
+
+  - assert:
+      that:
+      - result is changed
+      - result.statusmessage == 'SELECT 0'
+
+  - name: Create a table with SELECT INTO
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT 1 AS id INTO query_select_into
+    register: result
+
+  - assert:
+      that:
+      - result is changed
+      - result.statusmessage == 'SELECT 1'
+
+  - name: Create a materialized view
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: CREATE MATERIALIZED VIEW query_matview AS SELECT 1 AS id
+    register: result
+
+  - assert:
+      that:
+      - result is changed
+      - result.statusmessage == 'SELECT 1'
+
+  - name: Check that the relations exist
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT relname FROM pg_class
+        WHERE relname IN ('query_ctas', 'query_ctas_empty', 'query_select_into', 'query_matview')
+        ORDER BY relname
+    register: result
+
+  - assert:
+      that:
+      - result is not changed
+      - result.query_result | map(attribute='relname') | list == ['query_ctas', 'query_ctas_empty', 'query_matview', 'query_select_into']
+
+  - name: Select from the new table, no rows returned
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT id FROM query_ctas_empty
+    register: result
+
+  - assert:
+      that:
+      - result is not changed
+      - result.statusmessage == 'SELECT 0'
+
+  - name: Test MERGE
+    when: postgres_version_resp.stdout is version('15', '>=')
+    block:
+    - name: Create a table for MERGE
+      become_user: '{{ pg_user }}'
+      become: true
+      postgresql_query:
+        <<: *pg_parameters
+        query: CREATE TABLE query_merge (id int PRIMARY KEY, val text)
+
+    - name: Insert a row with MERGE
+      become_user: '{{ pg_user }}'
+      become: true
+      postgresql_query:
+        <<: *pg_parameters
+        query: >-
+          MERGE INTO query_merge AS t USING (SELECT 1 AS id) AS s ON t.id = s.id
+          WHEN NOT MATCHED THEN INSERT VALUES (s.id, 'merged')
+      register: result
+
+    - assert:
+        that:
+        - result is changed
+        - result.statusmessage == 'MERGE 1'
+        - result.rowcount == 1
+
+    - name: Run the same MERGE again, no rows affected
+      become_user: '{{ pg_user }}'
+      become: true
+      postgresql_query:
+        <<: *pg_parameters
+        query: >-
+          MERGE INTO query_merge AS t USING (SELECT 1 AS id) AS s ON t.id = s.id
+          WHEN NOT MATCHED THEN INSERT VALUES (s.id, 'merged')
+      register: result
+
+    - assert:
+        that:
+        - result is not changed
+        - result.statusmessage == 'MERGE 0'
+        - result.rowcount == 0
+
+    - name: Check that the table has one row
+      become_user: '{{ pg_user }}'
+      become: true
+      postgresql_query:
+        <<: *pg_parameters
+        query: SELECT id, val FROM query_merge
+      register: result
+
+    - assert:
+        that:
+        - result.query_result | length == 1
+        - result.query_result[0].id == 1
+        - result.query_result[0].val == 'merged'
+
+  - name: Drop the relations created by the tests above
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query:
+      - DROP TABLE IF EXISTS query_ctas, query_ctas_empty, query_select_into, query_merge
+      - DROP MATERIALIZED VIEW IF EXISTS query_matview
+
   - name: postgresql_query - create test table for issue 59955
     become_user: '{{ pg_user }}'
     become: true
