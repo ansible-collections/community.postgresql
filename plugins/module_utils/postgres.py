@@ -316,14 +316,33 @@ def get_conn_params(module, params_dict, warn_db_default=True):
     return kw
 
 
-def set_search_path(cursor, search_path):
+def set_search_path(module, cursor, search_path):
     """Set session's search_path.
 
+    The schema names follow the rules of search_path in postgresql.conf: an
+    unquoted name is folded to lower case, a name in double quotes is taken as
+    written, and $user stands for the current user's schema. A name written as a
+    single-quoted string literal is taken as written, as SET search_path does.
+    The value is passed to set_config() as a query parameter, so it is never
+    parsed as SQL. Fails the module if PostgreSQL rejects the value.
+
     Args:
+        module (AnsibleModule) -- object of ansible.module_utils.basic.AnsibleModule class
         cursor (Psycopg cursor): Database cursor object.
-        search_path (str): String containing comma-separated schema names.
+        search_path (list): Schema names.
     """
-    cursor.execute('SET search_path TO %s' % search_path)
+    names = []
+    for name in search_path:
+        name = name.strip(' ')
+        if len(name) > 1 and name.startswith("'") and name.endswith("'"):
+            name = pg_quote_name(name[1:-1].replace("''", "'"))
+        names.append(name)
+
+    try:
+        cursor.execute("SELECT pg_catalog.set_config('search_path', %(value)s, false)",
+                       {'value': ', '.join(names)})
+    except Exception as e:
+        module.fail_json(msg="Could not set search_path: %s" % to_native(e))
 
 
 def convert_elements_to_pg_arrays(obj):
