@@ -20,7 +20,10 @@ options:
     description:
     - SQL query string or list of queries to run. Variables can be escaped with psycopg syntax
       U(https://www.psycopg.org/psycopg3/docs/basic/params.html).
+    - The module fails if the list is empty, or if a query contains no statement
+      (only blanks or comments).
     type: raw
+    required: true
   positional_args:
     description:
     - List of values to be passed as positional arguments to the query.
@@ -321,18 +324,10 @@ def execute_and_return_time(cursor, query, args):
     return cursor, exec_time_ms
 
 
-def insane_query(string):
-    for c in string:
-        if c not in (' ', '\n', '', '\t'):
-            return False
-
-    return True
-
-
 def main():
     argument_spec = postgres_common_argument_spec()
     argument_spec.update(
-        query=dict(type='raw'),
+        query=dict(type='raw', required=True),
         login_db=dict(type='str'),
         positional_args=dict(type='list', elements='raw'),
         named_args=dict(type='dict'),
@@ -358,8 +353,11 @@ def main():
     trust_input = module.params["trust_input"]
     search_path = module.params["search_path"]
 
-    if query and not isinstance(query, (str, list)):
+    if not isinstance(query, (str, list)):
         module.fail_json(msg="query argument must be of type string or list")
+
+    if query == []:
+        module.fail_json(msg="query argument must contain at least one query")
 
     if not trust_input:
         # Check input for potentially dangerous elements:
@@ -417,6 +415,12 @@ def main():
             execution_time_ms.append(exec_time_ms)
 
             statusmessage = cursor.statusmessage
+            if statusmessage is None:
+                # The server answers a query without statements (only blanks or comments)
+                # with an empty query response: psycopg2 raises this error for it,
+                # psycopg 3 returns it without a command status.
+                raise ValueError("can't execute an empty query")
+
             if cursor.rowcount > 0:
                 rowcount += cursor.rowcount
 
