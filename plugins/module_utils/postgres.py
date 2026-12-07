@@ -431,6 +431,24 @@ def get_server_version(conn):
         return conn.server_version
 
 
+def get_client_encoding(conn):
+    """Get the Python codec of the connection's client encoding.
+
+    The client encoding is the one set with the encoding option of a module,
+    or the database encoding. psycopg2 returns the queries built by mogrify()
+    as bytes in this encoding.
+
+    Args:
+        conn (psycopg.Connection) -- Psycopg connection object.
+
+    Returns the codec name (str), e.g. 'utf-8' or 'iso8859_1'.
+    """
+    if PSYCOPG_VERSION >= LooseVersion("3.0"):
+        return conn.info.encoding
+    else:
+        return psycopg2.extensions.encodings[conn.encoding]
+
+
 def set_autocommit(conn, autocommit):
     """Set autocommit.
 

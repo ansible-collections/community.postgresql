@@ -139,6 +139,37 @@ def m_psycopg2():
     return DummyPsycopg2()
 
 
+class TestGetClientEncoding():
+
+    """Namespace for testing get_client_encoding()."""
+
+    def test_psycopg3(self, monkeypatch):
+        """With psycopg 3, the codec comes from the connection info."""
+        class Info():
+            encoding = 'iso8859-1'
+
+        class Connection():
+            info = Info()
+
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion("3.3.9"))
+        assert pg.get_client_encoding(Connection()) == 'iso8859-1'
+
+    def test_psycopg2(self, monkeypatch):
+        """With psycopg2, the PostgreSQL encoding name is mapped to its codec."""
+        class Extensions():
+            encodings = {'LATIN1': 'iso8859_1', 'UTF8': 'utf_8'}
+
+        class Psycopg2():
+            extensions = Extensions()
+
+        class Connection():
+            encoding = 'LATIN1'
+
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion("2.9.13"))
+        monkeypatch.setattr(pg, 'psycopg2', Psycopg2())
+        assert pg.get_client_encoding(Connection()) == 'iso8859_1'
+
+
 class TestEnsureReqLibs():
 
     """

@@ -266,6 +266,26 @@
       that:
       - result.failed == true
 
+  ##########################################################
+  # Executed query returned with a client encoding other than UTF-8
+  - name: Run a query with non-ASCII text and the LATIN1 client encoding
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT %s AS arg, 'caffè' AS literal
+      positional_args:
+      - è
+      encoding: LATIN1
+    register: result
+
+  - assert:
+      that:
+      - result is not changed
+      - result.query is search("SELECT .*è.* AS arg, 'caffè' AS literal")
+      - result.query_result[0].arg == 'è'
+      - result.query_result[0].literal == 'caffè'
+
   - name: postgresql_query - vacuum without autocommit must fail
     become_user: '{{ pg_user }}'
     become: true
