@@ -603,7 +603,7 @@ def db_restore(module, target, target_opts="",
     pg_restore = False
 
     if os.path.splitext(target)[-1] == '.sql':
-        flags.append(' --file={0}'.format(target))
+        flags.append(' --file={0}'.format(shlex_quote(target)))
 
     elif os.path.splitext(target)[-1] == '.tar':
         flags.append(' --format=Tar')

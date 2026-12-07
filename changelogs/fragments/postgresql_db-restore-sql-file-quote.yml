@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_db - quote the ``target`` path when restoring a ``.sql`` dump, so paths with spaces or shell special characters no longer break the ``psql`` command (https://github.com/ansible-collections/community.postgresql/pull/1037).
