@@ -52,24 +52,6 @@ options:
       that are not already installed/removed (supported since PostgreSQL 9.6).
     type: bool
     default: false
-  login_unix_socket:
-    description:
-      - Path to a Unix domain socket for local connections.
-    type: str
-  ssl_mode:
-    description:
-      - Determines whether or with what priority a secure SSL TCP/IP connection will be negotiated with the server.
-      - See U(https://www.postgresql.org/docs/current/static/libpq-ssl.html) for more information on the modes.
-      - Default of C(prefer) matches libpq default.
-    type: str
-    default: prefer
-    choices: [ allow, disable, prefer, require, verify-ca, verify-full ]
-  ca_cert:
-    description:
-      - Specifies the name of a file containing SSL certificate authority (CA) certificate(s).
-      - If the file exists, the server's certificate will be verified to be signed by one of these authorities.
-    type: str
-    aliases: [ ssl_rootcert ]
   version:
     description:
       - Extension version to add or update to. Has effect with I(state=present) only.
@@ -108,7 +90,7 @@ seealso:
   link: https://www.postgresql.org/docs/current/sql-alterextension.html
 - name: DROP EXTENSION reference
   description: Complete reference of the DROP EXTENSION command documentation.
-  link: https://www.postgresql.org/docs/current/sql-droppublication.html
+  link: https://www.postgresql.org/docs/current/sql-dropextension.html
 
 notes:
 - Incomparable versions, for example PostGIS ``unpackaged``, cannot be installed.
@@ -300,12 +282,12 @@ def ext_get_versions(cursor, ext):
     in the database, its default version (used to update to 'latest'),
     and versions that are available if it is installed on the system.
 
-    Return tuple (current_version, default_version, [list of available versions]).
+    Return tuple (current_version, default_version, {set of available versions}).
+    current_version and default_version are False when missing.
 
-    Note: the list of available versions contains only versions
-          that higher than the current created version.
-          If the extension is not created, this list will contain all
-          available versions.
+    Note: the set of available versions contains every version that
+          pg_available_extension_versions lists for the extension on the
+          server, whether or not the extension is created.
 
     Args:
       cursor (cursor) -- cursor object of psycopg library
