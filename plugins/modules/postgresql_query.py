@@ -20,7 +20,10 @@ options:
     description:
     - SQL query string or list of queries to run. Variables can be escaped with psycopg syntax
       U(https://www.psycopg.org/psycopg3/docs/basic/params.html).
+    - The module fails if the list is empty, or if a query contains no statement
+      (only blanks or comments).
     type: raw
+    required: true
   positional_args:
     description:
     - List of values to be passed as positional arguments to the query.
@@ -86,8 +89,10 @@ attributes:
     details:
       - The module executes arbitrary user-supplied SQL commands and cannot determine whether a given query
         would modify state. For non-read-only queries, state change is set based on the PostgreSQL
-        RV(statusmessage) heuristic (e.g., C(INSERT)/C(UPDATE)/C(DELETE) with non-zero affected rows
+        RV(statusmessage) heuristic (e.g., C(INSERT)/C(UPDATE)/C(DELETE)/C(MERGE) with non-zero affected rows
         report C(changed=true), regardless of the state which existed before the query execution).
+      - C(SELECT) statements that return rows and C(SHOW) report C(changed=false).
+        C(CREATE TABLE AS), C(SELECT INTO) and C(CREATE MATERIALIZED VIEW) report C(changed=true).
 
 author:
 - Felix Archambault (@archf)
@@ -275,7 +280,6 @@ execution_time_ms:
     version_added: '3.10.0'
 '''
 
-import re
 import time
 
 from ansible.module_utils.common.text.converters import to_native
@@ -309,6 +313,36 @@ elif HAS_PSYCOPG:
 #
 
 
+def is_changed(statusmessage, returns_rows):
+    """Tell whether a statement changed the database, judging by its command tag.
+
+    A SELECT that returns rows and a SHOW only read. CREATE TABLE AS, SELECT INTO
+    and CREATE MATERIALIZED VIEW have the same "SELECT <rows>" tag but return no
+    rows: they create a relation. INSERT, UPDATE, DELETE and MERGE change the
+    database when the row count, the last word of the tag, is not zero.
+    Any other command counts as a change.
+
+    Args:
+        statusmessage (str) -- command tag returned by the server, e.g. "INSERT 0 1".
+        returns_rows (bool) -- the statement returned a result set (cursor.description is set).
+
+    Returns True if the statement changed the database, False otherwise.
+    """
+    words = statusmessage.split()
+    command = words[0]
+
+    if command == 'SHOW':
+        return False
+
+    if command == 'SELECT':
+        return not returns_rows
+
+    if command in ('INSERT', 'UPDATE', 'DELETE', 'MERGE'):
+        return words[-1] != '0'
+
+    return True
+
+
 def execute_and_return_time(cursor, query, args):
     # Measure query execution time in milliseconds as requested in
     # https://github.com/ansible-collections/community.postgresql/issues/787
@@ -321,18 +355,10 @@ def execute_and_return_time(cursor, query, args):
     return cursor, exec_time_ms
 
 
-def insane_query(string):
-    for c in string:
-        if c not in (' ', '\n', '', '\t'):
-            return False
-
-    return True
-
-
 def main():
     argument_spec = postgres_common_argument_spec()
     argument_spec.update(
-        query=dict(type='raw'),
+        query=dict(type='raw', required=True),
         login_db=dict(type='str'),
         positional_args=dict(type='list', elements='raw'),
         named_args=dict(type='dict'),
@@ -358,8 +384,11 @@ def main():
     trust_input = module.params["trust_input"]
     search_path = module.params["search_path"]
 
-    if query and not isinstance(query, (str, list)):
+    if not isinstance(query, (str, list)):
         module.fail_json(msg="query argument must be of type string or list")
+
+    if query == []:
+        module.fail_json(msg="query argument must contain at least one query")
 
     if not trust_input:
         # Check input for potentially dangerous elements:
@@ -417,6 +446,12 @@ def main():
             execution_time_ms.append(exec_time_ms)
 
             statusmessage = cursor.statusmessage
+            if statusmessage is None:
+                # The server answers a query without statements (only blanks or comments)
+                # with an empty query response: psycopg2 raises this error for it,
+                # psycopg 3 returns it without a command status.
+                raise ValueError("can't execute an empty query")
+
             if cursor.rowcount > 0:
                 rowcount += cursor.rowcount
 
@@ -446,22 +481,8 @@ def main():
 
             query_all_results.append(query_result)
 
-            if 'SELECT' not in statusmessage and 'SHOW' not in statusmessage:
-                if re.search(re.compile(r'(UPDATE|INSERT|DELETE)'), statusmessage):
-                    s = statusmessage.split()
-                    if len(s) == 3:
-                        if s[2] != '0':
-                            changed = True
-
-                    elif len(s) == 2:
-                        if s[1] != '0':
-                            changed = True
-
-                    else:
-                        changed = True
-
-                else:
-                    changed = True
+            if is_changed(statusmessage, cursor.description is not None):
+                changed = True
 
         except Exception as e:
             if not autocommit:

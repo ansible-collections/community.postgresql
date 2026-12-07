@@ -7,6 +7,7 @@ from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
+import shlex
 import sys
 
 if sys.version_info[0] == 3:
@@ -117,3 +118,14 @@ def test_db_restore_compressed_missing_dump(mocker, tmp_path):
     assert rc == 1
     assert "missing.sql.gz" in stderr
     assert popen_mock.call_count == 0
+
+
+def test_db_restore_sql_quotes_target(mocker):
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
+    module.run_command.return_value = (0, "", "")
+
+    postgresql_db.db_restore(module, "/tmp/my dump.sql", db="test")
+
+    cmd = module.run_command.call_args[0][0]
+    assert shlex.split(cmd) == ["/usr/bin/psql", "--dbname=test", "--file=/tmp/my dump.sql"]
