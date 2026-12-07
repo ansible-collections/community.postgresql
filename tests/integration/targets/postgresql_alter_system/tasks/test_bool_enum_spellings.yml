@@ -15,6 +15,14 @@
       login_db: postgres
 
   block:
+  # jit is on by default up to PostgreSQL 18 and off from PostgreSQL 19.
+  - name: Make sure the boolean param is on
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: jit
+      value: 'on'
+
   - name: Set a boolean param to off
     <<: *task_parameters
     postgresql_alter_system:
@@ -100,33 +108,33 @@
     <<: *task_parameters
     postgresql_alter_system:
       <<: *pg_parameters
-      param: log_min_messages
-      value: ERROR
+      param: log_error_verbosity
+      value: VERBOSE
 
   - name: Check the result
     assert:
       that:
       - result is changed
-      - result["diff"]["after"]["setting"] == "error"
+      - result["diff"]["after"]["setting"] == "verbose"
 
   - name: Check the setting
     <<: *task_parameters
     postgresql_query:
       <<: *pg_parameters
-      query: "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_min_messages'"
+      query: "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_error_verbosity'"
 
   - name: Check the output
     assert:
       that:
-      - result.query_result[0]["setting"] == "error"
+      - result.query_result[0]["setting"] == "verbose"
 
   - name: Set the enum param again in any case
     <<: *task_parameters
     postgresql_alter_system:
       <<: *pg_parameters
-      param: log_min_messages
+      param: log_error_verbosity
       value: '{{ item }}'
-    loop: ['ERROR', 'Error', 'error']
+    loop: ['VERBOSE', 'Verbose', 'verbose']
 
   - name: Check idempotence
     assert:
@@ -166,4 +174,4 @@
       value: _RESET
     loop:
     - jit
-    - log_min_messages
+    - log_error_verbosity
