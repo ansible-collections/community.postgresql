@@ -184,6 +184,7 @@ dst:
 '''
 
 from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils.common.text.converters import to_native
 from ansible_collections.community.postgresql.plugins.module_utils.database import (
     check_input,
     pg_quote_identifier,
@@ -246,7 +247,7 @@ class PgCopyData(object):
         if self.module.params.get('program'):
             query_fragments.append('PROGRAM')
 
-        query_fragments.append("'%s'" % self.src)
+        query_fragments.append("'%s'" % self.src.replace("'", "''"))
 
         if self.module.params.get('options'):
             query_fragments.append(self.__transform_options())
@@ -281,7 +282,7 @@ class PgCopyData(object):
         if self.module.params.get('program'):
             query_fragments.append('PROGRAM')
 
-        query_fragments.append("'%s'" % self.dst)
+        query_fragments.append("'%s'" % self.dst.replace("'", "''"))
 
         if self.module.params.get('options'):
             query_fragments.append(self.__transform_options())
@@ -300,7 +301,7 @@ class PgCopyData(object):
         """Transform options dict into a suitable string."""
         for (key, val) in self.module.params['options'].items():
             if key.upper() in self.opt_need_quotes:
-                self.module.params['options'][key] = "'%s'" % val
+                self.module.params['options'][key] = "'%s'" % to_native(val).replace("'", "''")
 
         opt = ['%s %s' % (key, val) for (key, val) in self.module.params['options'].items()]
         return '(%s)' % ', '.join(opt)
