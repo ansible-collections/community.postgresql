@@ -325,6 +325,45 @@ class TestConnectToDb():
         assert m_ansible_module.err_msg == ''
 
 
+class TestSetSearchPath():
+
+    """Namespace for testing set_search_path()."""
+
+    class Cursor():
+        def __init__(self, error=None):
+            self.error = error
+            self.executed = []
+
+        def execute(self, query, params):
+            if self.error:
+                raise Exception(self.error)
+            self.executed.append((query, params))
+
+    @pytest.mark.parametrize("search_path,expected", [
+        (["public"], "public"),
+        (["app1", "public"], "app1, public"),
+        ([" app1 ", "public "], "app1, public"),
+        (["my-schema", "$user"], "my-schema, $user"),
+        (['"MySchema"', "MySchema"], '"MySchema", MySchema'),
+        (["'MySchema'", "'$user'"], '"MySchema", "$user"'),
+        (["'it''s'", "'say \"hi\"'"], '"it\'s", "say ""hi"""'),
+        (["public; DROP TABLE x"], "public; DROP TABLE x"),
+        (["'"], "'"),
+    ])
+    def test_set_search_path(self, m_ansible_module, search_path, expected):
+        """The names are passed to set_config() as one parameter."""
+        cursor = self.Cursor()
+        pg.set_search_path(m_ansible_module, cursor, search_path)
+        assert cursor.executed == [("SELECT pg_catalog.set_config('search_path', %(value)s, false)",
+                                    {'value': expected})]
+
+    def test_set_search_path_error(self, m_ansible_module):
+        """An error from PostgreSQL fails the module."""
+        cursor = self.Cursor(error='List syntax is invalid.')
+        pg.set_search_path(m_ansible_module, cursor, ["has space"])
+        assert m_ansible_module.err_msg == 'Could not set search_path: List syntax is invalid.'
+
+
 class TestGetConnParams():
 
     """Namespace for testing get_conn_params() function."""

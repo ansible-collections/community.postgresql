@@ -829,6 +829,130 @@
       that:
       - result is failed
 
+  ##################################################################
+  # search_path with schema names that need quoting in SQL
+  - name: Create schemas whose names need quoting
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query:
+      - DROP SCHEMA IF EXISTS "query-sp", "QuerySp" CASCADE
+      - CREATE SCHEMA "query-sp"
+      - CREATE TABLE "query-sp".sp_hyphen (id int)
+      - CREATE SCHEMA "QuerySp"
+      - CREATE TABLE "QuerySp".sp_case (id int)
+
+  - name: Select from a schema whose name contains a hyphen
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT current_schemas(false) AS schemas, count(*) AS n FROM sp_hyphen
+      search_path:
+      - query-sp
+      - public
+    register: result
+
+  - assert:
+      that:
+      - result is not changed
+      - result.query_result[0].schemas == ['query-sp', 'public']
+
+  - name: Select from a schema with upper-case letters, name in double quotes
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT count(*) AS n FROM sp_case
+      search_path:
+      - '"QuerySp"'
+    register: result
+
+  - assert:
+      that:
+      - result.query_result[0].n == 0
+
+  - name: Select from a schema with upper-case letters, name as a string literal
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT count(*) AS n FROM sp_case
+      search_path:
+      - "'QuerySp'"
+    register: result
+
+  - assert:
+      that:
+      - result.query_result[0].n == 0
+
+  - name: A name without quotes is folded to lower case, must fail
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT count(*) AS n FROM sp_case
+      search_path:
+      - QuerySp
+    register: result
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+      - result.msg is search('relation "sp_case" does not exist')
+
+  - name: Use $user in search_path
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT current_setting('search_path') AS search_path
+      search_path:
+      - $user
+      - public
+    register: result
+
+  - assert:
+      that:
+      - result.query_result[0].search_path == '$user, public'
+
+  - name: A search_path element is not run as SQL, must fail
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT 1
+      search_path:
+      - public; CREATE TABLE query_sp_injected (id int)
+    register: result
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+      - result.msg is search('Could not set search_path')
+
+  - name: Check that the statement in search_path did not run
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT 1 FROM pg_class WHERE relname = 'query_sp_injected'
+    register: result
+
+  - assert:
+      that:
+      - result.rowcount == 0
+
+  - name: Drop the schemas
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: DROP SCHEMA "query-sp", "QuerySp" CASCADE
+
   #############################################################################
   # Issue https://github.com/ansible-collections/community.postgresql/issues/45
   - name: Create table containing a decimal value

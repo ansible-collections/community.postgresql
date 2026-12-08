@@ -71,6 +71,9 @@ options:
   search_path:
     description:
     - Overrides the list of schemas to search for db objects in.
+    - Each name follows the rules of the C(search_path) setting in C(postgresql.conf).
+      A name without quotes is folded to lower case, a name in double quotes is taken as written
+      (for example V("MySchema")), and V($user) stands for the schema named as the current user.
     type: list
     elements: str
 
@@ -290,7 +293,7 @@ def main():
     cursor = db_connection.cursor(**pg_cursor_args)
 
     if search_path:
-        set_search_path(cursor, '%s' % ','.join([x.strip(' ') for x in search_path]))
+        set_search_path(module, cursor, search_path)
 
     # Prepare args:
     if positional_args:
