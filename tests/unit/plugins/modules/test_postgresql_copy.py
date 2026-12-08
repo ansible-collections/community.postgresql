@@ -31,6 +31,8 @@ def test_single_quotes_are_doubled_in_string_literals(mocker, method, params, qu
     module.params = dict(copy_from=None, copy_to=None, src=None, dst=None, columns=None, options=None, program=False)
     module.params.update(params)
     cursor = mocker.MagicMock()
+    # The cursors bind on the client side, so mogrify quotes a value as a string literal
+    cursor.mogrify.side_effect = lambda query, params: "'%s'" % params[0].replace("'", "''")
     data = PgCopyData(module, cursor)
 
     getattr(data, method)()

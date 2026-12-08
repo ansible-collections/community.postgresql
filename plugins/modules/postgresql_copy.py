@@ -247,7 +247,7 @@ class PgCopyData(object):
         if self.module.params.get('program'):
             query_fragments.append('PROGRAM')
 
-        query_fragments.append("'%s'" % self.src.replace("'", "''"))
+        query_fragments.append(self.__quote_literal(self.src))
 
         if self.module.params.get('options'):
             query_fragments.append(self.__transform_options())
@@ -282,7 +282,7 @@ class PgCopyData(object):
         if self.module.params.get('program'):
             query_fragments.append('PROGRAM')
 
-        query_fragments.append("'%s'" % self.dst.replace("'", "''"))
+        query_fragments.append(self.__quote_literal(self.dst))
 
         if self.module.params.get('options'):
             query_fragments.append(self.__transform_options())
@@ -297,11 +297,15 @@ class PgCopyData(object):
             if exec_sql(self, ' '.join(query_fragments), return_bool=True):
                 self.changed = True
 
+    def __quote_literal(self, value):
+        """Quote a value as a string literal, the way the database driver does."""
+        return to_native(self.cursor.mogrify('%s', (to_native(value),)))
+
     def __transform_options(self):
         """Transform options dict into a suitable string."""
         for (key, val) in self.module.params['options'].items():
             if key.upper() in self.opt_need_quotes:
-                self.module.params['options'][key] = "'%s'" % to_native(val).replace("'", "''")
+                self.module.params['options'][key] = self.__quote_literal(val)
 
         opt = ['%s %s' % (key, val) for (key, val) in self.module.params['options'].items()]
         return '(%s)' % ', '.join(opt)
