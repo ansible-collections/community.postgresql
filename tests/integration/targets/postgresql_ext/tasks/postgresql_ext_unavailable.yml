@@ -1,0 +1,349 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# Tests for extensions that cannot be created: not available on the server,
+# or without default_version in the control file. Dropping such an extension,
+# or keeping it installed when no version is requested, does not need either.
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: postgres
+    ext_dir: '/usr/share/postgresql/{{ pg_ver }}/extension'
+
+  block:
+
+  #### drop an extension that is not available on the server ####
+
+  - name: postgresql_ext_unavailable - drop a non-existent extension in check_mode
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: non_existent
+      state: absent
+    check_mode: true
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+      - result.prev_version == ''
+      - result.version == ''
+
+  - name: postgresql_ext_unavailable - drop a non-existent extension
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: non_existent
+      state: absent
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+      - result.prev_version == ''
+      - result.version == ''
+
+  - name: postgresql_ext_unavailable - check that the extension does not exist
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT 1 FROM pg_extension WHERE extname = 'non_existent'"
+
+  - assert:
+      that:
+      - result.rowcount == 0
+
+  # The tests below use the mock extensions copied by setup_postgresql_db.
+  - when: ansible_distribution == 'Ubuntu'
+    block:
+
+    #### extension without default_version ####
+
+    - name: postgresql_ext_unavailable - create an extension without default_version
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+        version: '1.0'
+
+    - assert:
+        that:
+        - result is changed
+        - result.queries == ["CREATE EXTENSION \"dummy_no_default\" VERSION '1.0'"]
+        - result.version == '1.0'
+
+    - name: postgresql_ext_unavailable - keep it without passing version in check_mode
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+      check_mode: true
+
+    - assert:
+        that:
+        - result is not changed
+        - result.queries == []
+        - result.prev_version == '1.0'
+        - result.version == '1.0'
+
+    - name: postgresql_ext_unavailable - keep it without passing version
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+
+    - assert:
+        that:
+        - result is not changed
+        - result.queries == []
+        - result.prev_version == '1.0'
+        - result.version == '1.0'
+
+    - name: postgresql_ext_unavailable - drop it in check_mode
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+        state: absent
+      check_mode: true
+
+    - assert:
+        that:
+        - result is changed
+        - result.queries == ['DROP EXTENSION "dummy_no_default"']
+        - result.prev_version == '1.0'
+        - result.version == ''
+
+    - name: postgresql_ext_unavailable - check that it is still installed
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: "SELECT extversion FROM pg_extension WHERE extname = 'dummy_no_default'"
+
+    - assert:
+        that:
+        - result.rowcount == 1
+        - result.query_result[0].extversion == '1.0'
+
+    - name: postgresql_ext_unavailable - drop it
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+        state: absent
+
+    - assert:
+        that:
+        - result is changed
+        - result.queries == ['DROP EXTENSION "dummy_no_default"']
+        - result.prev_version == '1.0'
+        - result.version == ''
+
+    - name: postgresql_ext_unavailable - check that it is dropped
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: "SELECT 1 FROM pg_extension WHERE extname = 'dummy_no_default'"
+
+    - assert:
+        that:
+        - result.rowcount == 0
+
+    - name: postgresql_ext_unavailable - drop it again
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+        state: absent
+
+    - assert:
+        that:
+        - result is not changed
+        - result.queries == []
+
+    - name: postgresql_ext_unavailable - create it without passing version
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+      ignore_errors: true
+
+    - assert:
+        that:
+        - result is failed
+        - result.msg == "Passed version 'latest' but no default_version available in extension control file"
+
+    #### installed extension whose control file is removed from the server ####
+
+    - name: postgresql_ext_unavailable - create the extension again
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy_no_default
+        version: '1.0'
+
+    - assert:
+        that:
+        - result is changed
+
+    - block:
+      - name: postgresql_ext_unavailable - remove the control file from the server
+        command: mv {{ ext_dir }}/dummy_no_default.control {{ ext_dir }}/dummy_no_default.control.bak
+
+      - name: postgresql_ext_unavailable - keep the unavailable extension without passing version
+        <<: *task_parameters
+        postgresql_ext:
+          <<: *pg_parameters
+          name: dummy_no_default
+
+      - assert:
+          that:
+          - result is not changed
+          - result.queries == []
+          - result.prev_version == '1.0'
+          - result.version == '1.0'
+
+      - name: postgresql_ext_unavailable - drop the unavailable extension in check_mode
+        <<: *task_parameters
+        postgresql_ext:
+          <<: *pg_parameters
+          name: dummy_no_default
+          state: absent
+        check_mode: true
+
+      - assert:
+          that:
+          - result is changed
+          - result.queries == ['DROP EXTENSION "dummy_no_default"']
+
+      - name: postgresql_ext_unavailable - check that it is still installed
+        <<: *task_parameters
+        postgresql_query:
+          <<: *pg_parameters
+          query: "SELECT 1 FROM pg_extension WHERE extname = 'dummy_no_default'"
+
+      - assert:
+          that:
+          - result.rowcount == 1
+
+      - name: postgresql_ext_unavailable - drop the unavailable extension
+        <<: *task_parameters
+        postgresql_ext:
+          <<: *pg_parameters
+          name: dummy_no_default
+          state: absent
+
+      - assert:
+          that:
+          - result is changed
+          - result.queries == ['DROP EXTENSION "dummy_no_default"']
+          - result.prev_version == '1.0'
+          - result.version == ''
+
+      - name: postgresql_ext_unavailable - check that it is dropped
+        <<: *task_parameters
+        postgresql_query:
+          <<: *pg_parameters
+          query: "SELECT 1 FROM pg_extension WHERE extname = 'dummy_no_default'"
+
+      - assert:
+          that:
+          - result.rowcount == 0
+
+      - name: postgresql_ext_unavailable - drop the unavailable extension again
+        <<: *task_parameters
+        postgresql_ext:
+          <<: *pg_parameters
+          name: dummy_no_default
+          state: absent
+
+      - assert:
+          that:
+          - result is not changed
+          - result.queries == []
+
+      always:
+      - name: postgresql_ext_unavailable - restore the control file
+        command: mv {{ ext_dir }}/dummy_no_default.control.bak {{ ext_dir }}/dummy_no_default.control
+        args:
+          removes: '{{ ext_dir }}/dummy_no_default.control.bak'
+
+      - name: postgresql_ext_unavailable - clean up the extension
+        <<: *task_parameters
+        postgresql_query:
+          <<: *pg_parameters
+          query: DROP EXTENSION IF EXISTS dummy_no_default
+
+    #### version returned in check_mode when only the comment changes ####
+
+    - name: postgresql_ext_unavailable - create an older version of dummy
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy
+        version: '1.0'
+
+    - name: postgresql_ext_unavailable - set a comment without passing version in check_mode
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy
+        comment: Test comment
+      check_mode: true
+
+    - assert:
+        that:
+        - result is changed
+        - result.queries == ["COMMENT ON EXTENSION \"dummy\" IS 'Test comment'"]
+        - result.prev_version == '1.0'
+        - result.version == '1.0'
+
+    - name: postgresql_ext_unavailable - set a comment without passing version
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy
+        comment: Test comment
+
+    - assert:
+        that:
+        - result is changed
+        - result.queries == ["COMMENT ON EXTENSION \"dummy\" IS 'Test comment'"]
+        - result.prev_version == '1.0'
+        - result.version == '1.0'
+
+    - name: postgresql_ext_unavailable - check the comment and the version
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: >
+          SELECT extversion, obj_description(oid, 'pg_extension') AS comment
+          FROM pg_extension WHERE extname = 'dummy'
+
+    - assert:
+        that:
+        - result.query_result[0].extversion == '1.0'
+        - result.query_result[0].comment == 'Test comment'
+
+    - name: postgresql_ext_unavailable - set the same comment again
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy
+        comment: Test comment
+
+    - assert:
+        that:
+        - result is not changed
+        - result.queries == []
+        - result.version == '1.0'
+
+    - name: postgresql_ext_unavailable - drop dummy
+      <<: *task_parameters
+      postgresql_ext:
+        <<: *pg_parameters
+        name: dummy
+        state: absent

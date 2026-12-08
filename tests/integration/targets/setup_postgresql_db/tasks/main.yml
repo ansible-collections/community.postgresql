@@ -278,6 +278,18 @@
   - dummy--v4--4.0.sql
   when: ansible_os_family == 'Debian'
 
+# An extension without default_version: PostgreSQL accepts it, and only
+# CREATE EXTENSION without VERSION fails.
+- name: copy files for dummy_no_default ext
+  copy:
+    src: '{{ item }}'
+    dest: /usr/share/postgresql/{{ pg_ver }}/extension/{{ item }}
+    mode: '0444'
+  with_items:
+  - dummy_no_default.control
+  - dummy_no_default--1.0.sql
+  when: ansible_os_family == 'Debian'
+
 - name: Get PostgreSQL version
   become_user: '{{ pg_user }}'
   become: true
