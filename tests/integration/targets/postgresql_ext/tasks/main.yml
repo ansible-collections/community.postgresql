@@ -17,6 +17,12 @@
   - postgres_version_resp.stdout is version('9.1', '>=')
   - ansible_distribution == 'Fedora'
 
+# Comment of an extension that the module creates, in check mode too.
+# It uses the mock extension, see test/integration/targets/setup_postgresql_db/.
+- import_tasks: postgresql_ext_check_mode_comment.yml
+  when:
+  - ansible_distribution == 'Ubuntu'
+
 # CI tests of "version" option.
 # It uses a mock extension, see test/integration/targets/setup_postgresql_db/.
 # TODO: change postgresql_ext_initial.yml to use the mock extension too.

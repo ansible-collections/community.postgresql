@@ -1,0 +1,319 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# Tests for comment when the extension is created. CREATE EXTENSION sets the
+# comment of the control file of the version it installs, so check mode
+# compares comment with it.
+
+- vars:
+    test_ext: dummy
+    control_comment: dummy extension used to test postgresql_ext Ansible module
+    version_comment: dummy extension 1.0 used to test postgresql_ext Ansible module
+    version_control_file: '/usr/share/postgresql/{{ pg_ver }}/extension/dummy--1.0.control'
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: postgres
+    comment_query: &comment_query
+      query: >
+        SELECT obj_description(oid, 'pg_extension') AS comment
+        FROM pg_extension WHERE extname = '{{ test_ext }}'
+
+  block:
+
+  #### a comment different from the control file one ####
+
+  - name: postgresql_ext_check_mode_comment - create with a comment in check_mode
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: Test comment
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ['CREATE EXTENSION "dummy"', "COMMENT ON EXTENSION \"dummy\" IS 'Test comment'"]
+      - result.prev_version == ''
+      - result.version == '4.0'
+
+  - name: postgresql_ext_check_mode_comment - check that nothing was created
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.rowcount == 0
+
+  - name: postgresql_ext_check_mode_comment - create with a comment
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: Test comment
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ['CREATE EXTENSION "dummy"', "COMMENT ON EXTENSION \"dummy\" IS 'Test comment'"]
+      - result.version == '4.0'
+
+  - name: postgresql_ext_check_mode_comment - check the comment
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.query_result[0].comment == 'Test comment'
+
+  - name: postgresql_ext_check_mode_comment - create with the same comment again
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: Test comment
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
+  - name: postgresql_ext_check_mode_comment - drop the extension
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      state: absent
+
+  #### the comment of the control file ####
+
+  - name: postgresql_ext_check_mode_comment - create with the control file comment in check_mode
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: '{{ control_comment }}'
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ['CREATE EXTENSION "dummy"']
+
+  - name: postgresql_ext_check_mode_comment - check that nothing was created
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.rowcount == 0
+
+  - name: postgresql_ext_check_mode_comment - create with the control file comment
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: '{{ control_comment }}'
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ['CREATE EXTENSION "dummy"']
+
+  - name: postgresql_ext_check_mode_comment - check the comment
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.query_result[0].comment == control_comment
+
+  - name: postgresql_ext_check_mode_comment - drop the extension
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      state: absent
+
+  #### an empty comment resets the control file one ####
+
+  - name: postgresql_ext_check_mode_comment - create with an empty comment in check_mode
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: ''
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ['CREATE EXTENSION "dummy"', "COMMENT ON EXTENSION \"dummy\" IS ''"]
+
+  - name: postgresql_ext_check_mode_comment - create with an empty comment
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: ''
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ['CREATE EXTENSION "dummy"', "COMMENT ON EXTENSION \"dummy\" IS ''"]
+
+  - name: postgresql_ext_check_mode_comment - check that there is no comment
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.query_result[0].comment == None
+
+  - name: postgresql_ext_check_mode_comment - create with an empty comment again
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      comment: ''
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
+  - name: postgresql_ext_check_mode_comment - drop the extension
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      state: absent
+
+  #### the comment of a secondary control file of the created version ####
+
+  - name: postgresql_ext_check_mode_comment - add a control file for version 1.0 with its own comment
+    copy:
+      dest: '{{ version_control_file }}'
+      content: "comment = '{{ version_comment }}'\n"
+      mode: '0444'
+
+  - name: postgresql_ext_check_mode_comment - create version 1.0 with its comment in check_mode
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      version: '1.0'
+      comment: '{{ version_comment }}'
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["CREATE EXTENSION \"dummy\" VERSION '1.0'"]
+
+  - name: postgresql_ext_check_mode_comment - check that nothing was created
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.rowcount == 0
+
+  - name: postgresql_ext_check_mode_comment - create version 1.0 with its comment
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      version: '1.0'
+      comment: '{{ version_comment }}'
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["CREATE EXTENSION \"dummy\" VERSION '1.0'"]
+
+  - name: postgresql_ext_check_mode_comment - check the comment of version 1.0
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.query_result[0].comment == version_comment
+
+  - name: postgresql_ext_check_mode_comment - create version 1.0 with its comment again
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      version: '1.0'
+      comment: '{{ version_comment }}'
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
+  - name: postgresql_ext_check_mode_comment - drop the extension
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      state: absent
+
+  - name: postgresql_ext_check_mode_comment - create version 1.0 with the primary control file comment in check_mode
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      version: '1.0'
+      comment: '{{ control_comment }}'
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["CREATE EXTENSION \"dummy\" VERSION '1.0'", "COMMENT ON EXTENSION \"dummy\" IS '" ~ control_comment ~ "'"]
+
+  - name: postgresql_ext_check_mode_comment - create version 1.0 with the primary control file comment
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      version: '1.0'
+      comment: '{{ control_comment }}'
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["CREATE EXTENSION \"dummy\" VERSION '1.0'", "COMMENT ON EXTENSION \"dummy\" IS '" ~ control_comment ~ "'"]
+
+  - name: postgresql_ext_check_mode_comment - check the primary control file comment
+    <<: *task_parameters
+    postgresql_query:
+      <<: [*pg_parameters, *comment_query]
+
+  - assert:
+      that:
+      - result.query_result[0].comment == control_comment
+
+  always:
+  - name: postgresql_ext_check_mode_comment - drop the extension
+    <<: *task_parameters
+    postgresql_ext:
+      <<: *pg_parameters
+      name: '{{ test_ext }}'
+      state: absent
+
+  - name: postgresql_ext_check_mode_comment - remove the control file of version 1.0
+    file:
+      path: '{{ version_control_file }}'
+      state: absent
