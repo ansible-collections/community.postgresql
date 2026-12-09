@@ -10,9 +10,11 @@ __metaclass__ = type
 import sys
 
 if sys.version_info[0] == 3:
+    from plugins.modules import postgresql_user
     from plugins.modules.postgresql_user import parse_user_configuration, compare_user_configurations, \
         user_configuration, get_user_configuration
 elif sys.version_info[0] == 2:
+    from ansible_collections.community.postgresql.plugins.modules import postgresql_user
     from ansible_collections.community.postgresql.plugins.modules.postgresql_user import parse_user_configuration, \
         compare_user_configurations, user_configuration, get_user_configuration
 
@@ -134,4 +136,56 @@ def test_user_configuration_rolls_back_only_equivalent_values(mocker):
         'SAVEPOINT ansible_pg_user_config;',
         'ALTER ROLE "user" SET "work_mem" TO 16MB;',
         'RELEASE SAVEPOINT ansible_pg_user_config;',
+    ]
+
+
+class ProgrammingError(Exception):
+    pass
+
+
+def test_get_role_attrs_falls_back_to_pg_roles_without_rollback(mocker):
+    """Tests that a pg_authid read the role may not do is rolled back to a savepoint only.
+
+    Rolling back the transaction would also undo SET ROLE for session_role
+    and an ALTER USER the module has already run.
+    """
+    mocker.patch.object(postgresql_user, 'psycopg', mocker.Mock(ProgrammingError=ProgrammingError), create=True)
+    db_connection = mocker.MagicMock()
+    cursor = mocker.MagicMock()
+
+    def execute(query, params=None):
+        if 'pg_authid' in query:
+            raise ProgrammingError('permission denied for table pg_authid')
+
+    cursor.execute.side_effect = execute
+    cursor.fetchone.return_value = {'rolname': 'test_user', 'rolcanlogin': False}
+
+    attrs = postgresql_user.get_role_attrs(db_connection, mocker.MagicMock(), cursor, 'test_user')
+
+    assert attrs == {'rolname': 'test_user', 'rolcanlogin': False}
+    db_connection.rollback.assert_not_called()
+    assert cursor.execute.call_args_list == [
+        mocker.call('SAVEPOINT ansible_pgsql_user_authid'),
+        mocker.call('SELECT * FROM pg_authid where rolname=%(user)s', {'user': 'test_user'}),
+        mocker.call('ROLLBACK TO SAVEPOINT ansible_pgsql_user_authid'),
+        mocker.call('RELEASE SAVEPOINT ansible_pgsql_user_authid'),
+        mocker.call('SELECT * FROM pg_roles where rolname=%(user)s', {'user': 'test_user'}),
+    ]
+
+
+def test_get_role_attrs_reads_pg_authid(mocker):
+    """Tests that the pg_authid row is returned and the savepoint released when the read works"""
+    mocker.patch.object(postgresql_user, 'psycopg', mocker.Mock(ProgrammingError=ProgrammingError), create=True)
+    db_connection = mocker.MagicMock()
+    cursor = mocker.MagicMock()
+    cursor.fetchone.return_value = {'rolname': 'test_user', 'rolpassword': None}
+
+    attrs = postgresql_user.get_role_attrs(db_connection, mocker.MagicMock(), cursor, 'test_user')
+
+    assert attrs == {'rolname': 'test_user', 'rolpassword': None}
+    db_connection.rollback.assert_not_called()
+    assert cursor.execute.call_args_list == [
+        mocker.call('SAVEPOINT ansible_pgsql_user_authid'),
+        mocker.call('SELECT * FROM pg_authid where rolname=%(user)s', {'user': 'test_user'}),
+        mocker.call('RELEASE SAVEPOINT ansible_pgsql_user_authid'),
     ]

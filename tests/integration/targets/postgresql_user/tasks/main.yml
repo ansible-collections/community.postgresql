@@ -14,3 +14,7 @@
 # SQL_ASCII database tests:
 - import_tasks: postgresql_user_sql_ascii_db.yml
   when: postgres_version_resp.stdout is version('9.4', '>=')
+
+# Tests as roles that cannot read pg_authid:
+- import_tasks: postgresql_user_no_pg_authid.yml
+  when: postgres_version_resp.stdout is version('9.4', '>=')
