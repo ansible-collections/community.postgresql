@@ -1,0 +1,74 @@
+# The module returns the status, the row count and the rows of the
+# last statement of a script, whatever the previous statements return.
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: '{{ db_default }}'
+  block:
+  - name: Copy script files
+    become: true
+    copy:
+      src: '{{ item }}'
+      dest: '~{{ pg_user }}/{{ item }}'
+      owner: '{{ pg_user }}'
+      force: true
+    loop:
+    - test13.sql
+    - test14.sql
+
+  - name: Run a script that ends with a SELECT after statements without rows
+    <<: *task_parameters
+    postgresql_script:
+      <<: *pg_parameters
+      path: '~{{ pg_user }}/test13.sql'
+
+  - assert:
+      that:
+      - result is changed
+      - result.statusmessage == 'SELECT 2'
+      - result.rowcount == 2
+      - result.query_result | map(attribute='id') | list == [1, 2]
+
+  - name: Check the statements before the last one were executed
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT count(*) AS n FROM test_last_result
+
+  - assert:
+      that:
+      - result.query_result[0].n == 5
+
+  - name: Run a script that ends with an UPDATE after a SELECT
+    <<: *task_parameters
+    postgresql_script:
+      <<: *pg_parameters
+      path: '~{{ pg_user }}/test14.sql'
+
+  - assert:
+      that:
+      - result is changed
+      - result.statusmessage == 'UPDATE 2'
+      - result.rowcount == 2
+      - result.query_result == {}
+
+  - name: Check the UPDATE was executed
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT count(*) AS n FROM test_last_result WHERE id > 10
+
+  - assert:
+      that:
+      - result.query_result[0].n == 2
+
+  always:
+  - name: Drop the test table
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: DROP TABLE IF EXISTS test_last_result
