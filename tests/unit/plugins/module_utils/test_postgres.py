@@ -437,15 +437,27 @@ class TestListToPgArray():
         ([1, None], "{1, NULL}"),
         (["NULL"], '{"NULL"}'),
         (["None"], '{"None"}'),
+        ([[[1, 2, 3]]], "{1, 2, 3}"),
+        ([["a", "b"]], '{"a", "b"}'),
+        ([[]], "{}"),
+        ([[1, 2], [3, 4]], "{{1, 2}, {3, 4}}"),
+        ([["a", "b"], ["c", None]], '{{"a", "b"}, {"c", NULL}}'),
+        ([[[1], [2]], [[3], [4]]], "{{{1}, {2}}, {{3}, {4}}}"),
+        ([[1], [2]], "{{1}, {2}}"),
     ])
     def test_list_to_pg_array(self, value, expected):
-        """Test list_to_pg_array(): strings are quoted, other elements are not."""
+        """Test list_to_pg_array(): strings are quoted, other elements are not, lists are sub-arrays."""
         assert pg.list_to_pg_array(value) == expected
 
     def test_convert_elements_to_pg_arrays_list(self):
         """Test convert_elements_to_pg_arrays() with positional arguments."""
         args = ["a", 1, ["b", "c"], [1, 2]]
         assert pg.convert_elements_to_pg_arrays(args) == ["a", 1, '{"b", "c"}', "{1, 2}"]
+
+    def test_convert_elements_to_pg_arrays_nested(self):
+        """Test convert_elements_to_pg_arrays() with a list of lists."""
+        args = [[["a", "b"], ["c", "d"]]]
+        assert pg.convert_elements_to_pg_arrays(args) == ['{{"a", "b"}, {"c", "d"}}']
 
     def test_convert_elements_to_pg_arrays_dict(self):
         """Test convert_elements_to_pg_arrays() with named arguments."""
