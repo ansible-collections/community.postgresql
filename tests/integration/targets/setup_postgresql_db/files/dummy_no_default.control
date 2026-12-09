@@ -1,0 +1,2 @@
+comment = 'dummy extension without default_version used to test postgresql_ext Ansible module'
+relocatable = true

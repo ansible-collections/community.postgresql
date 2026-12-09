@@ -455,10 +455,16 @@ def main():
         # Get extension info and available versions:
         curr_version, default_version, available_versions = ext_get_versions(cursor, ext)
 
+        # The target version is needed only to create or update the extension.
+        # Otherwise it is the installed version: dropping an extension, or keeping
+        # an installed one when no version is requested, works even when the
+        # extension is no longer available on the server or has no default_version.
+        if state == "absent" or (curr_version and not version):
+            real_version = curr_version
         # Decode version 'latest' when passed (if version is not passed 'latest' is assumed)
         # Note: real_version used for checks but not in CREATE/DROP/ALTER EXTENSION commands,
         #       as the correct way to obtain 'latest' version is not specify the version
-        if not version or version == 'latest':
+        elif not version or version == 'latest':
             # If there are not available versions the extension is not available
             if not available_versions:
                 module.fail_json(msg="Extension %s is not available" % ext)
