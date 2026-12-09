@@ -573,25 +573,28 @@ def list_to_pg_array(elem):
     """Convert the passed list to PostgreSQL array
     represented as a string.
 
+    A list of lists becomes a multidimensional array: [[1, 2], [3, 4]] is
+    passed as '{{1, 2}, {3, 4}}'. A list that only wraps another list is
+    passed as the inner list: [[1, 2, 3]] is passed as '{1, 2, 3}'.
+
     Args:
         elem (list): List that needs to be converted.
 
     Returns:
         elem (str): String representation of PostgreSQL array.
     """
-    items = [pg_array_element(item) for item in elem]
+    while len(elem) == 1 and isinstance(elem[0], list):
+        elem = elem[0]
 
-    # strip() keeps what the previous implementation did with a list
-    # wrapped in another list: [[1, 2, 3]] is passed as '{1, 2, 3}'
-    return '{' + ', '.join(items).strip('[]') + '}'
+    return pg_array_element(elem)
 
 
 def pg_array_element(item):
     """Render one element of a list as an element of a PostgreSQL array literal.
 
     A string is double-quoted, None becomes an unquoted NULL (the SQL null
-    value; a quoted "NULL" would be the four-letter string), and any other
-    value is rendered with str(), as before.
+    value; a quoted "NULL" would be the four-letter string), a list becomes
+    a sub-array in braces, and any other value is rendered with str().
 
     Args:
         item: Element of the list that is converted.
@@ -603,6 +606,8 @@ def pg_array_element(item):
         return 'NULL'
     if isinstance(item, str):
         return quote_pg_array_string(item)
+    if isinstance(item, list):
+        return '{' + ', '.join(pg_array_element(sub_item) for sub_item in item) + '}'
     return str(item)
 
 
