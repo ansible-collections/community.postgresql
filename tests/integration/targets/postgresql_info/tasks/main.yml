@@ -3,6 +3,9 @@
 # and should not be used as examples of how to write Ansible roles #
 ####################################################################
 
+# Tests of the filter option
+- import_tasks: postgresql_info_filter.yml
+
 # For testing getting publication and subscription info
 - import_tasks: setup_publication.yml
 

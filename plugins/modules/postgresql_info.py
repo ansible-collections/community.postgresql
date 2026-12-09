@@ -26,6 +26,9 @@ options:
     - You can use '!' before value (for example, C(!settings)) to exclude it from the information.
     - If you pass including and excluding values to the filter, for example, I(filter=!settings,ver),
       the excluding values will be ignored.
+    - Whitespace around values and empty values are ignored, so I(filter=ver*, rol*) collects
+      both C(version) and C(roles). A filter with only blank or empty values collects every
+      subset, as when I(filter) is omitted.
     type: list
     elements: str
   login_db:
@@ -176,6 +179,30 @@ from ansible_collections.community.postgresql.plugins.module_utils.postgres impo
 #
 
 
+def get_subsets_to_collect(subsets, filter_items):
+    """Return the names of the subsets to collect, in the order of subsets.
+
+    Each filter item is a shell-style pattern; an item starting with '!' excludes
+    the subsets that the rest of the item matches. Whitespace around an item is
+    ignored, as are empty items, so a string such as 'ver*, rol*' or 'version,'
+    selects what it names. Including patterns take precedence: when there is at
+    least one, the excluding ones are ignored. Without any pattern, as with no
+    filter or a filter of blank items only, every subset is collected.
+
+    Args:
+        subsets (iterable) -- names of the available subsets.
+        filter_items (list or None) -- items of the filter option.
+    """
+    patterns = [item.strip() for item in filter_items or [] if item.strip()]
+    include = [p for p in patterns if not p.startswith('!')]
+    exclude = [p.lstrip('!') for p in patterns if p.startswith('!')]
+
+    if include:
+        return [s for s in subsets if any(fnmatch(s, p) for p in include)]
+
+    return [s for s in subsets if not any(fnmatch(s, p) for p in exclude)]
+
+
 class PgDbConn(object):
     """Auxiliary class for working with PostgreSQL connection objects.
 
@@ -257,43 +284,8 @@ class PgClusterInfo(object):
             "roles": self.get_role_info,
         }
 
-        incl_list = []
-        excl_list = []
-        # Notice: incl_list and excl_list
-        # don't make sense together, therefore,
-        # if incl_list is not empty, we collect
-        # only values from it:
-        if val_list:
-            for i in val_list:
-                if i[0] != '!':
-                    incl_list.append(i)
-                else:
-                    excl_list.append(i.lstrip('!'))
-
-            if incl_list:
-                for s in subset_map:
-                    for i in incl_list:
-                        if fnmatch(s, i):
-                            subset_map[s]()
-                            break
-            elif excl_list:
-                found = False
-                # Collect info:
-                for s in subset_map:
-                    for e in excl_list:
-                        if fnmatch(s, e):
-                            found = True
-
-                    if not found:
-                        subset_map[s]()
-                    else:
-                        found = False
-
-        # Default behaviour, if include or exclude is not passed:
-        else:
-            # Just collect info for each item:
-            for s in subset_map:
-                subset_map[s]()
+        for subset in get_subsets_to_collect(subset_map, val_list):
+            subset_map[subset]()
 
         self.cursor.close()
         self.db_obj.db_conn.close()
