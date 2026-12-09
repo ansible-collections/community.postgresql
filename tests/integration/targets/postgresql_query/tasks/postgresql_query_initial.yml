@@ -797,6 +797,74 @@
       - result.query_result[0]["make_interval"] == "0:00:03"
     when: postgres_version_resp.stdout is version('10', '>=')
 
+  #####################################################################
+  # Values of types that the drivers load as objects Ansible cannot
+  # return are returned as text; numeric and interval inside arrays are
+  # converted like single values. Arrays of uuid and multirange values
+  # are returned as the driver returns arrays of a type it has no loader
+  # for, like point: a single string with psycopg2, a list with psycopg 3
+  - name: Select values of several types
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT ARRAY[1.5, NULL]::numeric[] AS numerics,
+               ARRAY['3 seconds'::interval] AS intervals,
+               '\x00ff'::bytea AS bytes,
+               ARRAY['\x01'::bytea] AS bytes_array,
+               'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid AS uuid,
+               ARRAY['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid] AS uuids,
+               '192.168.0.1/24'::inet AS inet,
+               ARRAY['192.168.0.1/24'::inet, NULL] AS inets,
+               ARRAY['(1,2)'::point] AS points,
+               '192.168.0.0/24'::cidr AS cidr,
+               '[1,5)'::int4range AS int_range,
+               'empty'::numrange AS empty_range,
+               '[2020-01-01,)'::daterange AS date_range,
+               'infinity'::timestamp AS ts_infinity,
+               '-infinity'::date AS date_minus_infinity
+    register: result
+
+  - assert:
+      that:
+      - result is not changed
+      - result.query_result[0].numerics == [1.5, None]
+      - result.query_result[0].intervals == ['0:00:03']
+      - result.query_result[0].bytes == '\\x00ff'
+      - result.query_result[0].bytes_array == ['\\x01']
+      - result.query_result[0].uuid == 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
+      - result.query_result[0].points in [['(1,2)'], '{"(1,2)"}']
+      - result.query_result[0].uuids in [['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'], '{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}']
+      - (result.query_result[0].uuids is string) == (result.query_result[0].points is string)
+      - result.query_result[0].inet == '192.168.0.1/24'
+      - result.query_result[0].inets == ['192.168.0.1/24', None]
+      - result.query_result[0].cidr == '192.168.0.0/24'
+      - result.query_result[0].int_range == '[1,5)'
+      - result.query_result[0].empty_range == 'empty'
+      - result.query_result[0].date_range == '[2020-01-01,)'
+      - result.query_result[0].ts_infinity is search('^9999-12-31')
+      - result.query_result[0].date_minus_infinity == '0001-01-01'
+
+  - name: Select a multirange
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT '{[1,2),[5,6)}'::int4multirange AS ranges,
+               ARRAY['{[1,2)}'::int4multirange] AS ranges_array,
+               ARRAY['(1,2)'::point] AS points
+    register: result
+    when: postgres_version_resp.stdout is version('14', '>=')
+
+  - assert:
+      that:
+      - result.query_result[0].ranges == '{[1,2),[5,6)}'
+      - result.query_result[0].ranges_array in [['{[1,2)}'], '{"{[1,2)}"}']
+      - (result.query_result[0].ranges_array is string) == (result.query_result[0].points is string)
+    when: postgres_version_resp.stdout is version('14', '>=')
+
   ##############################################################################
   # Issue https://github.com/ansible-collections/community.postgresql/issues/312
   - name: Run several queries

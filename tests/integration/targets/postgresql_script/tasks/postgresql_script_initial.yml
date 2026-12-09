@@ -43,6 +43,7 @@
     - test10.sql
     - test11.sql
     - test12.sql
+    - result_types.sql
 
   - name: Analyze test_table
     <<: *task_parameters
@@ -309,3 +310,19 @@
       - result.rowcount == 1
       - result.query_result[0]["make_interval"] == "0:00:03"
     when: postgres_version_resp.stdout is version('10', '>=')
+
+  ###################################################################
+  # Values of types that the drivers load as objects Ansible cannot
+  # return are returned as text
+  - name: Select values of several types
+    <<: *task_parameters
+    postgresql_script:
+      <<: *pg_parameters
+      path: ~{{ pg_user }}/result_types.sql
+
+  - assert:
+      that:
+      - result.query_result[0].numerics == [1.5]
+      - result.query_result[0].uuid == 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
+      - result.query_result[0].bytes == '\\x00ff'
+      - result.query_result[0].int_range == '[1,5)'

@@ -99,6 +99,13 @@ author:
 - Andrew Klychkov (@Andersson007)
 - Will Rouesnel (@wrouesnel)
 
+notes:
+- Values are returned as Ansible can represent them. C(numeric) values are returned as floats
+  and C(interval) values as strings, also inside arrays.
+  C(bytea), C(uuid), C(inet), C(cidr), range and multirange values are returned as text,
+  as PostgreSQL prints them, and arrays of them as lists, except that psycopg2 returns arrays
+  of C(uuid) and multirange values as a single string, as PostgreSQL prints the array.
+
 extends_documentation_fragment:
 - community.postgresql.postgres
 '''
@@ -295,6 +302,7 @@ from ansible_collections.community.postgresql.plugins.module_utils.postgres impo
     convert_to_supported,
     ensure_required_libs,
     get_conn_params,
+    load_values_as_text,
     pg_cursor_args,
     postgres_common_argument_spec,
     set_search_path,
@@ -421,6 +429,7 @@ def main():
     if encoding is not None:
         conn_params["client_encoding"] = encoding
     db_connection, dummy = connect_to_db(module, conn_params, autocommit=autocommit)
+    load_values_as_text(db_connection)
     cursor = db_connection.cursor(**pg_cursor_args)
 
     if search_path:
