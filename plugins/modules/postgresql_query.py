@@ -25,6 +25,9 @@ options:
     description:
     - List of values to be passed as positional arguments to the query.
       When the value is a list, it will be converted to PostgreSQL array.
+      An element that is a list of lists becomes a multidimensional array, so the element V([[1, 2], [3, 4]]) is one 2-dimensional
+      argument.
+      A list that only contains another list is passed as the inner list.
     - Mutually exclusive with O(named_args).
     type: list
     elements: raw
@@ -32,6 +35,9 @@ options:
     description:
     - Dictionary of key-value arguments to pass to the query.
       When the value is a list, it will be converted to PostgreSQL array.
+      A value that is a list of lists becomes a multidimensional array, so the value V([[1, 2], [3, 4]]) is one 2-dimensional
+      argument.
+      A list that only contains another list is passed as the inner list.
     - Mutually exclusive with O(positional_args).
     type: dict
   session_role:
