@@ -292,7 +292,7 @@ execution_time_ms:
 
 import time
 
-from ansible.module_utils.common.text.converters import to_native
+from ansible.module_utils.common.text.converters import to_native, to_text
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.community.postgresql.plugins.module_utils.database import \
     check_input
@@ -304,6 +304,7 @@ from ansible_collections.community.postgresql.plugins.module_utils.postgres impo
     convert_elements_to_pg_arrays,
     convert_to_supported,
     ensure_required_libs,
+    get_client_encoding,
     get_conn_params,
     load_values_as_text,
     pg_cursor_args,
@@ -451,7 +452,8 @@ def main():
     # Execute query:
     for query in query_list:
         try:
-            current_query_txt = cursor.mogrify(query, args)
+            current_query_txt = to_text(cursor.mogrify(query, args),
+                                        encoding=get_client_encoding(cursor.connection))
 
             cursor, exec_time_ms = execute_and_return_time(cursor, query, args)
 

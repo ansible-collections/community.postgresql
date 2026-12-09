@@ -68,6 +68,7 @@ options:
     description:
     - Set the client encoding for the current session (e.g. C(UTF-8)).
     - The default is the encoding defined by the database.
+    - The file is read as UTF-8. A file that is not valid UTF-8 is read in the client encoding.
     type: str
   trust_input:
     description:
@@ -237,7 +238,7 @@ rowcount:
     sample: 5
 '''
 
-from ansible.module_utils.common.text.converters import to_native
+from ansible.module_utils.common.text.converters import to_native, to_text
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.community.postgresql.plugins.module_utils.database import \
     check_input
@@ -249,6 +250,7 @@ from ansible_collections.community.postgresql.plugins.module_utils.postgres impo
     convert_elements_to_pg_arrays,
     convert_to_supported,
     ensure_required_libs,
+    get_client_encoding,
     get_conn_params,
     load_values_as_text,
     pg_cursor_args,
@@ -301,7 +303,7 @@ def main():
 
     try:
         with open(path, 'rb') as f:
-            script_content = to_native(f.read())
+            script_bytes = f.read()
 
     except Exception as e:
         module.fail_json(msg="Cannot read file '%s' : %s" % (path, to_native(e)))
@@ -317,6 +319,21 @@ def main():
 
     if search_path:
         set_search_path(module, cursor, search_path)
+
+    # A UTF-8 file is read as UTF-8, whatever the client encoding: the driver
+    # converts the text to the client encoding. Any other file is read in the
+    # client encoding.
+    client_encoding = get_client_encoding(db_connection)
+    try:
+        script_content = script_bytes.decode('utf-8')
+    except UnicodeDecodeError:
+        try:
+            script_content = script_bytes.decode(client_encoding)
+        except UnicodeDecodeError as e:
+            cursor.close()
+            db_connection.close()
+            module.fail_json(msg="Cannot read file '%s' as UTF-8 or in the client encoding %s: %s"
+                                 % (path, client_encoding, to_native(e)))
 
     # Prepare args:
     if positional_args:
@@ -377,7 +394,7 @@ def main():
 
     kw = dict(
         changed=True,
-        query=current_query_txt,
+        query=to_text(current_query_txt, encoding=client_encoding),
         statusmessage=statusmessage,
         query_result=query_result,
         rowcount=rowcount,
