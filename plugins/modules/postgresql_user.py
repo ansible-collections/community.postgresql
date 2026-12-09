@@ -517,13 +517,17 @@ def get_role_attrs(db_connection, module, cursor, user):
 
     # Let's first try to get the attrs from pg_authid.
     # Some systems like AWS RDS instances
-    # do not allow user to access pg_authid
+    # do not allow user to access pg_authid.
+    # Roll back only this query if it fails: rolling back the transaction
+    # would also undo SET ROLE for session_role and any ALTER USER already run.
+    cursor.execute("SAVEPOINT ansible_pgsql_user_authid")
     try:
         query = "SELECT * FROM pg_authid where rolname=%(user)s"
         cursor.execute(query, {"user": user})
         current_role_attrs = cursor.fetchone()
     except psycopg.ProgrammingError:
-        db_connection.rollback()
+        cursor.execute("ROLLBACK TO SAVEPOINT ansible_pgsql_user_authid")
+    cursor.execute("RELEASE SAVEPOINT ansible_pgsql_user_authid")
 
     # If we succeeded, return it
     if current_role_attrs is not None:

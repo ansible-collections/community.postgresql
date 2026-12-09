@@ -1,0 +1,104 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# Tests as roles that cannot read pg_authid, as on AWS RDS or Azure Database.
+# The module then reads pg_roles instead. Getting there must not roll back
+# the transaction: that undid an ALTER USER the module had already run, and
+# SET ROLE for session_role, so the rest ran as login_user.
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: "{{ pg_user }}"
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: "{{ pg_user }}"
+      login_db: postgres
+    no_superuser_parameters: &no_superuser_parameters
+      login_user: "{{ admin_role }}"
+      login_password: password
+      login_host: localhost
+      login_db: postgres
+    admin_role: ansible_no_authid_admin
+    no_rights_role: ansible_no_authid_nobody
+    target_role: ansible_no_authid_target
+
+  block:
+
+  - name: Create a role that can manage roles but is not a superuser
+    <<: *task_parameters
+    postgresql_user:
+      <<: *pg_parameters
+      name: "{{ admin_role }}"
+      password: password
+      role_attr_flags: CREATEROLE,LOGIN
+
+  - name: Create a role that cannot manage roles
+    <<: *task_parameters
+    postgresql_user:
+      <<: *pg_parameters
+      name: "{{ no_rights_role }}"
+      role_attr_flags: NOLOGIN
+
+  # Created by the admin role, so that it has ADMIN OPTION on it on PostgreSQL 16 and later
+  - name: Create the role to change as the role that manages roles
+    postgresql_user:
+      <<: *no_superuser_parameters
+      name: "{{ target_role }}"
+      role_attr_flags: LOGIN
+
+  - name: Change role_attr_flags with no_password_changes as a role that cannot read pg_authid
+    postgresql_user:
+      <<: *no_superuser_parameters
+      name: "{{ target_role }}"
+      role_attr_flags: NOLOGIN
+      no_password_changes: true
+    register: result
+
+  - assert:
+      that:
+      - result is changed
+
+  - name: Check that the change was committed
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT rolcanlogin FROM pg_roles WHERE rolname = '{{ target_role }}'"
+
+  - assert:
+      that:
+      - result.query_result[0]['rolcanlogin'] == false
+
+  - name: Try to change role_attr_flags as a session_role that cannot manage roles
+    <<: *task_parameters
+    postgresql_user:
+      <<: *pg_parameters
+      session_role: "{{ no_rights_role }}"
+      name: "{{ target_role }}"
+      role_attr_flags: LOGIN
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+
+  - name: Check that the role was not changed
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT rolcanlogin FROM pg_roles WHERE rolname = '{{ target_role }}'"
+
+  - assert:
+      that:
+      - result.query_result[0]['rolcanlogin'] == false
+
+  always:
+
+  - name: Drop the test roles
+    <<: *task_parameters
+    postgresql_user:
+      <<: *pg_parameters
+      name: "{{ item }}"
+      state: absent
+    loop:
+    - "{{ target_role }}"
+    - "{{ no_rights_role }}"
+    - "{{ admin_role }}"
