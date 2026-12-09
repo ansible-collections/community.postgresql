@@ -3,6 +3,9 @@
 # and should not be used as examples of how to write Ansible roles #
 ####################################################################
 
+# A script without statements: failure with Psycopg 2, warning with Psycopg 3
+- import_tasks: postgresql_script_empty.yml
+
 # Initial CI tests of postgresql_query module
 - import_tasks: postgresql_script_initial.yml
 
