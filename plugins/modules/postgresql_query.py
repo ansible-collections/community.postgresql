@@ -28,6 +28,9 @@ options:
     description:
     - List of values to be passed as positional arguments to the query.
       When the value is a list, it will be converted to PostgreSQL array.
+      An element that is a list of lists becomes a multidimensional array, so the element V([[1, 2], [3, 4]]) is one 2-dimensional
+      argument.
+      A list that only contains another list is passed as the inner list.
     - Mutually exclusive with O(named_args).
     type: list
     elements: raw
@@ -35,6 +38,9 @@ options:
     description:
     - Dictionary of key-value arguments to pass to the query.
       When the value is a list, it will be converted to PostgreSQL array.
+      A value that is a list of lists becomes a multidimensional array, so the value V([[1, 2], [3, 4]]) is one 2-dimensional
+      argument.
+      A list that only contains another list is passed as the inner list.
     - Mutually exclusive with O(positional_args).
     type: dict
   session_role:
@@ -101,6 +107,13 @@ author:
 - Felix Archambault (@archf)
 - Andrew Klychkov (@Andersson007)
 - Will Rouesnel (@wrouesnel)
+
+notes:
+- Values are returned as Ansible can represent them. C(numeric) values are returned as floats
+  and C(interval) values as strings, also inside arrays.
+  C(bytea), C(uuid), C(inet), C(cidr), range and multirange values are returned as text,
+  as PostgreSQL prints them, and arrays of them as lists, except that psycopg2 returns arrays
+  of C(uuid) and multirange values as a single string, as PostgreSQL prints the array.
 
 extends_documentation_fragment:
 - community.postgresql.postgres
@@ -205,7 +218,7 @@ EXAMPLES = r'''
 # You should precheck such a value and define it as NULL when undefined.
 # For example:
 - name: When undefined, set to NULL
-  set_fact:
+  ansible.builtin.set_fact:
     my_var: NULL
   when: my_var is undefined
 
@@ -230,22 +243,24 @@ EXAMPLES = r'''
 RETURN = r'''
 query:
     description:
-    - Executed query.
-    - When reading several queries from a file, it contains only the last one.
+    - Executed query, with the arguments substituted.
+    - When O(query) is a list, it contains only the last one.
+      A string with several statements is returned whole.
     returned: success
     type: str
     sample: 'SELECT * FROM bar'
 statusmessage:
     description:
     - Attribute containing the message returned by the command.
-    - When reading several queries from a file, it contains a message of the last one.
+    - When O(query) is a list, it contains the message of the last one.
     returned: success
     type: str
     sample: 'INSERT 0 1'
 query_result:
     description:
     - List of dictionaries in column:value form representing returned rows.
-    - When running queries from a file, returns result of the last query.
+    - An empty dictionary when the query returns no rows.
+    - When O(query) is a list, it contains the result of the last one.
     returned: success
     type: list
     elements: dict
@@ -260,6 +275,7 @@ query_list:
 query_all_results:
     description:
     - List containing results of all queries executed (one sublist for every query).
+    - The result of a query that returns no rows is an empty dictionary.
     returned: success
     type: list
     elements: list
@@ -267,9 +283,9 @@ query_all_results:
 rowcount:
     description:
     - Number of produced or affected rows.
-    - When using a script with multiple queries,
-      it contains a total number of produced or affected rows.
-    returned: changed
+    - When O(query) is a list,
+      it contains the total number of produced or affected rows.
+    returned: success
     type: int
     sample: 5
 execution_time_ms:
@@ -285,7 +301,7 @@ execution_time_ms:
 
 import time
 
-from ansible.module_utils.common.text.converters import to_native
+from ansible.module_utils.common.text.converters import to_native, to_text
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.community.postgresql.plugins.module_utils.database import \
     check_input
@@ -297,7 +313,9 @@ from ansible_collections.community.postgresql.plugins.module_utils.postgres impo
     convert_elements_to_pg_arrays,
     convert_to_supported,
     ensure_required_libs,
+    get_client_encoding,
     get_conn_params,
+    load_values_as_text,
     pg_cursor_args,
     postgres_common_argument_spec,
     set_search_path,
@@ -413,6 +431,7 @@ def main():
     if encoding is not None:
         conn_params["client_encoding"] = encoding
     db_connection, dummy = connect_to_db(module, conn_params, autocommit=autocommit)
+    load_values_as_text(db_connection)
     cursor = db_connection.cursor(**pg_cursor_args)
 
     if search_path:
@@ -442,7 +461,8 @@ def main():
     # Execute query:
     for query in query_list:
         try:
-            current_query_txt = cursor.mogrify(query, args)
+            current_query_txt = to_text(cursor.mogrify(query, args),
+                                        encoding=get_client_encoding(cursor.connection))
 
             cursor, exec_time_ms = execute_and_return_time(cursor, query, args)
 

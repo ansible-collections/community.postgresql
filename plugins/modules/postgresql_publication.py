@@ -1113,6 +1113,8 @@ def main():
     if pg_srv_ver < SUPPORTED_PG_VERSION:
         module.fail_json(msg="PostgreSQL server version should be 10.0 or greater")
 
+    if params and 'publish_via_partition_root' in params and pg_srv_ver < 130000:
+        module.fail_json(msg="publish_via_partition_root is supported by PostgreSQL 13 or greater")
     if tables_in_schema is not None and pg_srv_ver < 150000:
         module.fail_json(msg="Publication of tables in schema is supported by PostgreSQL 15 or greater")
     if columns and pg_srv_ver < 150000:

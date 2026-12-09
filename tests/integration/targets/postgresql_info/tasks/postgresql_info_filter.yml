@@ -1,0 +1,128 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# Tests of the filter option: whitespace around values and empty values.
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: '{{ db_default }}'
+      login_port: '{{ primary_port }}'
+
+  block:
+
+  - name: postgresql_info - roles known to PostgreSQL
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT rolname FROM pg_catalog.pg_roles WHERE rolname !~ '^pg_' ORDER BY rolname"
+
+  - name: postgresql_info - remember the role names
+    set_fact:
+      expected_roles: "{{ result.query_result | map(attribute='rolname') | list }}"
+
+  - name: postgresql_info - filter with a trailing comma
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: 'version,'
+
+  - name: postgresql_info - check that only the version is collected
+    assert:
+      that:
+      - result is not failed
+      - result is not changed
+      - result.version.major is defined
+      - result.roles == {}
+      - result.settings == {}
+      - result.databases == {}
+
+  - name: postgresql_info - filter with blank values only
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: ' , '
+
+  - name: postgresql_info - check that every subset is collected, as without a filter
+    assert:
+      that:
+      - result is not failed
+      - result is not changed
+      - result.version.major is defined
+      - result.settings | length > 0
+      - result.roles.keys() | sort == expected_roles | sort
+      - result.databases[db_default] is defined
+
+  - name: postgresql_info - filter list with an empty item
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter:
+      - ''
+      - rol*
+
+  - name: postgresql_info - check that only the roles are collected
+    assert:
+      that:
+      - result is not failed
+      - result.version == {}
+      - result.roles.keys() | sort == expected_roles | sort
+
+  - name: postgresql_info - including filter with spaces after the commas
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: 'ver*, rol*'
+
+  - name: postgresql_info - check that the version and the roles are collected
+    assert:
+      that:
+      - result is not changed
+      - result.version.major is defined
+      - result.roles.keys() | sort == expected_roles | sort
+      - result.settings == {}
+      - result.databases == {}
+
+  - name: postgresql_info - same filter in check mode
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: 'ver*, rol*'
+    check_mode: true
+
+  - name: postgresql_info - check that check mode returns the same subsets
+    assert:
+      that:
+      - result is not changed
+      - result.version.major is defined
+      - result.roles.keys() | sort == expected_roles | sort
+      - result.settings == {}
+
+  - name: postgresql_info - excluding filter with spaces after the commas
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: '!settings, !roles'
+
+  - name: postgresql_info - database known to PostgreSQL
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT datname FROM pg_catalog.pg_database WHERE datname = %s"
+      positional_args:
+      - '{{ db_default }}'
+    register: db_query
+
+  - name: postgresql_info - check that everything but settings and roles is collected
+    assert:
+      that:
+      - db_query.query_result | length == 1
+      - result is not changed
+      - result.settings == {}
+      - result.roles == {}
+      - result.version.major is defined
+      - result.tablespaces.pg_default is defined
+      - result.databases[db_default] is defined

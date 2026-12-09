@@ -4,6 +4,8 @@
 from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from os import environ
 
 import ansible_collections.community.postgresql.plugins.module_utils.postgres as pg
@@ -137,6 +139,37 @@ def m_psycopg2():
             return DbConnection()
 
     return DummyPsycopg2()
+
+
+class TestGetClientEncoding():
+
+    """Namespace for testing get_client_encoding()."""
+
+    def test_psycopg3(self, monkeypatch):
+        """With psycopg 3, the codec comes from the connection info."""
+        class Info():
+            encoding = 'iso8859-1'
+
+        class Connection():
+            info = Info()
+
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion("3.3.9"))
+        assert pg.get_client_encoding(Connection()) == 'iso8859-1'
+
+    def test_psycopg2(self, monkeypatch):
+        """With psycopg2, the PostgreSQL encoding name is mapped to its codec."""
+        class Extensions():
+            encodings = {'LATIN1': 'iso8859_1', 'UTF8': 'utf_8'}
+
+        class Psycopg2():
+            extensions = Extensions()
+
+        class Connection():
+            encoding = 'LATIN1'
+
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion("2.9.13"))
+        monkeypatch.setattr(pg, 'psycopg2', Psycopg2())
+        assert pg.get_client_encoding(Connection()) == 'iso8859_1'
 
 
 class TestEnsureReqLibs():
@@ -404,9 +437,16 @@ class TestListToPgArray():
         ([1, None], "{1, NULL}"),
         (["NULL"], '{"NULL"}'),
         (["None"], '{"None"}'),
+        ([[[1, 2, 3]]], "{1, 2, 3}"),
+        ([["a", "b"]], '{"a", "b"}'),
+        ([[]], "{}"),
+        ([[1, 2], [3, 4]], "{{1, 2}, {3, 4}}"),
+        ([["a", "b"], ["c", None]], '{{"a", "b"}, {"c", NULL}}'),
+        ([[[1], [2]], [[3], [4]]], "{{{1}, {2}}, {{3}, {4}}}"),
+        ([[1], [2]], "{{1}, {2}}"),
     ])
     def test_list_to_pg_array(self, value, expected):
-        """Test list_to_pg_array(): strings are quoted, other elements are not."""
+        """Test list_to_pg_array(): strings are quoted, other elements are not, lists are sub-arrays."""
         assert pg.list_to_pg_array(value) == expected
 
     def test_convert_elements_to_pg_arrays_list(self):
@@ -414,7 +454,127 @@ class TestListToPgArray():
         args = ["a", 1, ["b", "c"], [1, 2]]
         assert pg.convert_elements_to_pg_arrays(args) == ["a", 1, '{"b", "c"}', "{1, 2}"]
 
+    def test_convert_elements_to_pg_arrays_nested(self):
+        """Test convert_elements_to_pg_arrays() with a list of lists."""
+        args = [[["a", "b"], ["c", "d"]]]
+        assert pg.convert_elements_to_pg_arrays(args) == ['{{"a", "b"}, {"c", "d"}}']
+
     def test_convert_elements_to_pg_arrays_dict(self):
         """Test convert_elements_to_pg_arrays() with named arguments."""
         args = {"one": "a", "two": ["b", "c"], "three": [1, 2]}
         assert pg.convert_elements_to_pg_arrays(args) == {"one": "a", "two": '{"b", "c"}', "three": "{1, 2}"}
+
+
+class TestConvertToSupported():
+
+    """Namespace for testing convert_to_supported()."""
+
+    @pytest.mark.parametrize("value,expected", [
+        (Decimal("1.5"), 1.5),
+        (timedelta(seconds=3), "0:00:03"),
+        ([Decimal("1.5"), None], [1.5, None]),
+        ([[Decimal("1")], [Decimal("2")]], [[1.0], [2.0]]),
+        ([timedelta(days=1)], ["1 day, 0:00:00"]),
+        ((Decimal("1.5"), "a"), [1.5, "a"]),
+        ({"a": Decimal("2.5"), "b": [timedelta(seconds=1)]}, {"a": 2.5, "b": ["0:00:01"]}),
+        (1, 1),
+        ("text", "text"),
+        (None, None),
+        ([], []),
+    ])
+    def test_convert_to_supported(self, value, expected):
+        """Test convert_to_supported() on single values and nested containers."""
+        assert pg.convert_to_supported(value) == expected
+
+    def test_types_need_to_convert(self):
+        """Every type that convert_to_supported() changes is in TYPES_NEED_TO_CONVERT."""
+        for value in (Decimal("1"), timedelta(0), [1], (1,), {"a": 1}):
+            assert isinstance(value, pg.TYPES_NEED_TO_CONVERT)
+
+
+# Types read as text by load_values_as_text(), from the pg_type catalog.
+# With both drivers: bytea and the range types.
+EXPECTED_TEXT_OIDS = [17, 3904, 3906, 3908, 3910, 3912, 3926]
+EXPECTED_TEXT_ARRAY_OIDS = [1001, 3905, 3907, 3909, 3911, 3913, 3927]
+# Only with psycopg 3: uuid, inet, cidr and the multirange types.
+EXPECTED_TEXT_OIDS_PSYCOPG3 = [650, 869, 2950, 4451, 4532, 4533, 4534, 4535, 4536]
+
+
+class TestLoadValuesAsText():
+
+    """Namespace for testing load_values_as_text()."""
+
+    def test_psycopg3(self, monkeypatch):
+        """With psycopg 3, a text loader is registered on the connection for each type."""
+        registered = []
+
+        class Adapters():
+            def register_loader(self, oid, loader):
+                registered.append((oid, loader))
+
+        class Connection():
+            adapters = Adapters()
+
+        text_loader = object()
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion("3.3.9"))
+        monkeypatch.setattr(pg, 'TextLoader', text_loader, raising=False)
+
+        pg.load_values_as_text(Connection())
+
+        assert sorted(registered) == sorted((oid, text_loader) for oid in EXPECTED_TEXT_OIDS + EXPECTED_TEXT_OIDS_PSYCOPG3)
+
+    def test_psycopg2(self, monkeypatch):
+        """With psycopg2, the values and arrays of bytea and the range types are cast
+        as received; the other types are left to psycopg2."""
+        calls = {}
+
+        class Extensions():
+            def new_type(self, oids, name, caster):
+                calls['oids'] = oids
+                calls['caster'] = caster
+                return 'text_type'
+
+            def new_array_type(self, oids, name, base):
+                calls['array_oids'] = oids
+                calls['array_base'] = base
+                return 'text_array_type'
+
+            def register_type(self, obj, scope):
+                calls.setdefault('registered', []).append((obj, scope))
+
+        class Psycopg2():
+            extensions = Extensions()
+
+        conn = object()
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion("2.9.13"))
+        monkeypatch.setattr(pg, 'psycopg2', Psycopg2())
+
+        pg.load_values_as_text(conn)
+
+        assert sorted(calls['oids']) == EXPECTED_TEXT_OIDS
+        assert sorted(calls['array_oids']) == EXPECTED_TEXT_ARRAY_OIDS
+        assert calls['array_base'] == 'text_type'
+        assert calls['caster']('\\x00ff', None) == '\\x00ff'
+        assert calls['registered'] == [('text_type', conn), ('text_array_type', conn)]
+
+
+class TestInfinityLoaders():
+
+    """Namespace for testing the psycopg 3 loaders of infinite dates and timestamps."""
+
+    @pytest.mark.parametrize("loader_name,oid,data,expected", [
+        ("InfDateLoader", 1082, b"infinity", date.max),
+        ("InfDateLoader", 1082, b"-infinity", date.min),
+        ("InfDateLoader", 1082, b"2020-01-02", date(2020, 1, 2)),
+        ("InfTimestampLoader", 1114, b"infinity", datetime.max),
+        ("InfTimestampLoader", 1114, b"-infinity", datetime.min),
+        ("InfTimestampLoader", 1114, b"2020-01-02 10:00:00", datetime(2020, 1, 2, 10, 0)),
+        ("InfTimestamptzLoader", 1184, b"infinity", datetime.max),
+        ("InfTimestamptzLoader", 1184, b"-infinity", datetime.min),
+    ])
+    def test_load(self, loader_name, oid, data, expected):
+        """Infinite values become the largest and smallest Python values, as with psycopg2."""
+        if not hasattr(pg, loader_name):
+            pytest.skip("psycopg 3 is not installed")
+
+        assert getattr(pg, loader_name)(oid).load(data) == expected

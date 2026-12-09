@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_publication - add missing version guard for publish_via_partition_root (https://github.com/ansible-collections/community.postgresql/pull/1054).

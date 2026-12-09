@@ -13,7 +13,7 @@ from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
-from datetime import timedelta, datetime
+from datetime import date, timedelta, datetime
 from decimal import Decimal
 from os import environ
 
@@ -34,7 +34,8 @@ try:
     from psycopg import ClientCursor
     from psycopg.rows import dict_row
 
-    from psycopg.types.datetime import TimestamptzLoader
+    from psycopg.types.datetime import DateLoader, TimestampLoader, TimestamptzLoader
+    from psycopg.types.string import TextLoader
 
     # We need Psycopg 3 to be at least 3.1.0 because we need Client-side-binding cursors
     # When a Linux distribution provides both Psycopg2 and Psycopg 3.0 we will use Psycopg2
@@ -54,10 +55,60 @@ except ImportError:
     except ImportError:
         HAS_PSYCOPG = False
 
-TYPES_NEED_TO_CONVERT = (Decimal, timedelta)
+TYPES_NEED_TO_CONVERT = (Decimal, timedelta, list, tuple, dict)
+
+# Built-in types that the drivers load as Python objects that Ansible cannot return:
+# their values are read as text, as PostgreSQL prints them, and arrays of them as
+# lists of strings. Name: (OID, array OID), from the pg_type catalog.
+TYPES_LOADED_AS_TEXT = {
+    'bytea': (17, 1001),
+    'int4range': (3904, 3905),
+    'int8range': (3926, 3927),
+    'numrange': (3906, 3907),
+    'daterange': (3912, 3913),
+    'tsrange': (3908, 3909),
+    'tstzrange': (3910, 3911),
+}
+
+# Built-in types that only psycopg 3 loads as Python objects: with psycopg 3 their
+# values are read as text and arrays of them as lists of strings. psycopg2 returns
+# their values as text already, and arrays of them as it does for any array (a list
+# for inet and cidr, a single string for the others), so it is left unchanged.
+# Name: OID, from the pg_type catalog.
+TYPES_LOADED_AS_TEXT_PSYCOPG3 = {
+    'uuid': 2950,
+    'inet': 869,
+    'cidr': 650,
+    'int4multirange': 4451,
+    'int8multirange': 4536,
+    'nummultirange': 4532,
+    'datemultirange': 4535,
+    'tsmultirange': 4533,
+    'tstzmultirange': 4534,
+}
 
 
 if PSYCOPG_VERSION >= LooseVersion("3"):
+    # Infinite dates and timestamps are loaded as the largest and smallest values
+    # that Python can represent, as psycopg2 does.
+    class InfDateLoader(DateLoader):
+        def load(self, data):
+            if data == b"infinity":
+                return date.max
+            elif data == b"-infinity":
+                return date.min
+            else:
+                return super().load(data)
+
+    class InfTimestampLoader(TimestampLoader):
+        def load(self, data):
+            if data == b"infinity":
+                return datetime.max
+            elif data == b"-infinity":
+                return datetime.min
+            else:
+                return super().load(data)
+
     class InfTimestamptzLoader(TimestamptzLoader):
         def load(self, data):
             if data == b"infinity":
@@ -67,6 +118,8 @@ if PSYCOPG_VERSION >= LooseVersion("3"):
             else:
                 return super().load(data)
 
+    psycopg.adapters.register_loader("date", InfDateLoader)
+    psycopg.adapters.register_loader("timestamp", InfTimestampLoader)
     psycopg.adapters.register_loader("timestamptz", InfTimestamptzLoader)
 
 
@@ -372,25 +425,28 @@ def list_to_pg_array(elem):
     """Convert the passed list to PostgreSQL array
     represented as a string.
 
+    A list of lists becomes a multidimensional array: [[1, 2], [3, 4]] is
+    passed as '{{1, 2}, {3, 4}}'. A list that only wraps another list is
+    passed as the inner list: [[1, 2, 3]] is passed as '{1, 2, 3}'.
+
     Args:
         elem (list): List that needs to be converted.
 
     Returns:
         elem (str): String representation of PostgreSQL array.
     """
-    items = [pg_array_element(item) for item in elem]
+    while len(elem) == 1 and isinstance(elem[0], list):
+        elem = elem[0]
 
-    # strip() keeps what the previous implementation did with a list
-    # wrapped in another list: [[1, 2, 3]] is passed as '{1, 2, 3}'
-    return '{' + ', '.join(items).strip('[]') + '}'
+    return pg_array_element(elem)
 
 
 def pg_array_element(item):
     """Render one element of a list as an element of a PostgreSQL array literal.
 
     A string is double-quoted, None becomes an unquoted NULL (the SQL null
-    value; a quoted "NULL" would be the four-letter string), and any other
-    value is rendered with str(), as before.
+    value; a quoted "NULL" would be the four-letter string), a list becomes
+    a sub-array in braces, and any other value is rendered with str().
 
     Args:
         item: Element of the list that is converted.
@@ -402,6 +458,8 @@ def pg_array_element(item):
         return 'NULL'
     if isinstance(item, str):
         return quote_pg_array_string(item)
+    if isinstance(item, list):
+        return '{' + ', '.join(pg_array_element(sub_item) for sub_item in item) + '}'
     return str(item)
 
 
@@ -421,10 +479,39 @@ def quote_pg_array_string(item):
     return '"' + item.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
+def load_values_as_text(conn):
+    """Make the connection return the values of some types as text.
+
+    Used by the modules that return the rows of arbitrary queries: Ansible cannot
+    return the objects the drivers build for these types (bytes, UUID, IP addresses,
+    ranges). See TYPES_LOADED_AS_TEXT and TYPES_LOADED_AS_TEXT_PSYCOPG3.
+
+    Args:
+        conn (psycopg.Connection) -- Psycopg connection object.
+    """
+    oids = [oid for (oid, array_oid) in TYPES_LOADED_AS_TEXT.values()]
+    array_oids = [array_oid for (oid, array_oid) in TYPES_LOADED_AS_TEXT.values()]
+
+    if PSYCOPG_VERSION >= LooseVersion("3.0"):
+        # Array loaders use the loader registered for their element type.
+        for oid in oids + list(TYPES_LOADED_AS_TEXT_PSYCOPG3.values()):
+            conn.adapters.register_loader(oid, TextLoader)
+    else:
+        as_text = psycopg2.extensions.new_type(tuple(oids), 'ANSIBLE_TEXT', lambda value, cursor: value)
+        as_text_array = psycopg2.extensions.new_array_type(tuple(array_oids), 'ANSIBLE_TEXT_ARRAY', as_text)
+        psycopg2.extensions.register_type(as_text, conn)
+        psycopg2.extensions.register_type(as_text_array, conn)
+
+
 def convert_to_supported(val):
-    """Convert unsupported type to appropriate.
+    """Convert a value fetched from the database to a type that Ansible can return.
+
+    Decimal becomes float and timedelta becomes str. The elements of lists
+    (arrays), tuples (returned as lists) and dicts are converted the same way.
+
     Args:
         val (any) -- Any value fetched from database.
+
     Returns value of appropriate type.
     """
     if isinstance(val, Decimal):
@@ -432,6 +519,12 @@ def convert_to_supported(val):
 
     elif isinstance(val, timedelta):
         return str(val)
+
+    elif isinstance(val, (list, tuple)):
+        return [convert_to_supported(item) for item in val]
+
+    elif isinstance(val, dict):
+        return dict((key, convert_to_supported(item)) for (key, item) in val.items())
 
     return val  # By default returns the same value
 
@@ -448,6 +541,24 @@ def get_server_version(conn):
         return conn.info.server_version
     else:
         return conn.server_version
+
+
+def get_client_encoding(conn):
+    """Get the Python codec of the connection's client encoding.
+
+    The client encoding is the one set with the encoding option of a module,
+    or the database encoding. psycopg2 returns the queries built by mogrify()
+    as bytes in this encoding.
+
+    Args:
+        conn (psycopg.Connection) -- Psycopg connection object.
+
+    Returns the codec name (str), e.g. 'utf-8' or 'iso8859_1'.
+    """
+    if PSYCOPG_VERSION >= LooseVersion("3.0"):
+        return conn.info.encoding
+    else:
+        return psycopg2.extensions.encodings[conn.encoding]
 
 
 def set_autocommit(conn, autocommit):

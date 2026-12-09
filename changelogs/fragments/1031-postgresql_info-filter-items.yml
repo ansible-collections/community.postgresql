@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_info - ignored whitespace around ``filter`` values and empty values, so a trailing comma as in ``version,`` no longer failed with ``string index out of range``, ``!settings, !roles`` no longer collected nothing and ``ver*, rol*`` no longer skipped the roles; a ``filter`` with only blank or empty values was treated as an omitted ``filter`` and collected every subset (https://github.com/ansible-collections/community.postgresql/pull/1031).
