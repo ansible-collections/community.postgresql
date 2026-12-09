@@ -369,19 +369,21 @@ def main():
         db_connection.close()
         module.fail_json(msg="Cannot execute SQL '%s' %s: %s" % (script_content, args, to_native(e)))
 
+    # Psycopg 2 returns only the result of the last statement.
+    # Psycopg 3 keeps the result of every statement and starts at the first
+    # one, so move to the last one before reading the status and the rows.
+    # https://www.psycopg.org/psycopg3/docs/basic/from_pg2.html#multiple-results-returned-from-multiple-statements
+    if PSYCOPG_VERSION >= LooseVersion("3.0"):
+        while cursor.nextset():
+            pass
+
     statusmessage = cursor.statusmessage
 
     rowcount = cursor.rowcount
 
-    # In Psycopg 2, only the result of the last statement is returned.
-    # In Psycopg 3, all the results are available.
-    # https://www.psycopg.org/psycopg3/docs/basic/from_pg2.html#multiple-results-returned-from-multiple-statements
     query_result = []
     try:
         result_set = cursor.fetchall()
-        if PSYCOPG_VERSION >= LooseVersion("3.0"):
-            while cursor.nextset() is not None:
-                result_set = cursor.fetchall()
         for row in result_set:
             # Ansible engine does not support decimals.
             # An explicit conversion is required on the module's side
@@ -392,8 +394,9 @@ def main():
 
             query_result.append(row)
 
-    # Psycopg 3 doesn't fail with 'no results to fetch'
-    # This exception will be triggered only in Psycopg 2
+    # The last statement returned no rows. Psycopg 2 fails with
+    # 'no results to fetch', Psycopg 3 with another message: both
+    # leave query_result empty, returned as {} below.
     except PsycopgProgrammingError as e:
         if to_native(e) == "no results to fetch":
             query_result = {}
