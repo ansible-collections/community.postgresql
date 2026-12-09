@@ -118,7 +118,10 @@ in_recovery:
   type: bool
   sample: false
 databases:
-  description: Information about databases.
+  description:
+  - Information about databases.
+  - In the subscriptions of each database, the values of C(password), C(sslpassword) and
+    C(oauth_client_secret) in the C(subconninfo) connection string are masked as C(********).
   returned: success
   type: dict
 repl_slots:
@@ -149,6 +152,8 @@ pending_restart_settings:
 settings:
   description:
   - Information about run-time server parameters.
+  - The values of C(password), C(sslpassword) and C(oauth_client_secret) in the
+    C(primary_conninfo) connection string are masked as C(********).
   returned: success
   type: dict
 '''
@@ -156,6 +161,7 @@ settings:
 import re
 from fnmatch import fnmatch
 
+from ansible.module_utils.six.moves.urllib.parse import unquote
 from ansible.module_utils.common.text.converters import to_native
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.community.postgresql.plugins.module_utils.database import \
@@ -357,6 +363,8 @@ class PgClusterInfo(object):
                 subscr_info[elem['dbname']][elem['subname']] = {}
 
                 for key, val in elem.items():
+                    if key == 'subconninfo' and val:
+                        val = mask_conninfo_secrets(val)
                     if key not in ('subname', 'dbname'):
                         subscr_info[elem['dbname']][elem['subname']][key] = val
 
@@ -553,6 +561,10 @@ class PgClusterInfo(object):
                 if pending_restart:
                     self.pg_info["pending_restart_settings"].append(setting_name)
 
+            if setting_name in CONNINFO_SETTINGS:
+                for key in ('setting', 'boot_val', 'pretty_val'):
+                    set_dict[setting_name][key] = mask_conninfo_secrets(set_dict[setting_name][key])
+
         self.pg_info["settings"] = set_dict
 
     def get_repl_info(self):
@@ -729,6 +741,136 @@ class PgClusterInfo(object):
 # ===========================================
 # Module execution.
 #
+
+
+SECRET_MASK = '********'
+
+# libpq connection parameters that libpq itself treats as secrets (shown as
+# "*" fields in PQconndefaults): password and sslpassword in every supported
+# version, oauth_client_secret from PostgreSQL 18.
+CONNINFO_SECRETS = ('password', 'sslpassword', 'oauth_client_secret')
+
+# Server settings whose value is a libpq connection string.
+CONNINFO_SETTINGS = ('primary_conninfo',)
+
+# Whitespace as libpq's isspace() checks it: ASCII only.
+CONNINFO_SPACES = ' \t\n\v\f\r'
+
+CONNINFO_URI_PREFIXES = ('postgresql://', 'postgres://')
+
+
+def mask_conninfo_secrets(conninfo):
+    """Return a libpq connection string with the values of its secrets masked.
+
+    The non-empty values of the parameters in CONNINFO_SECRETS become
+    SECRET_MASK; the rest of the string is kept as it is. Both formats that
+    libpq accepts are handled, read the way libpq reads them.
+
+    Args:
+        conninfo (str) -- connection string, such as pg_subscription.subconninfo.
+    """
+    if conninfo.startswith(CONNINFO_URI_PREFIXES):
+        return mask_uri_secrets(conninfo)
+    return mask_keyword_value_secrets(conninfo)
+
+
+def mask_keyword_value_secrets(conninfo):
+    """Mask the secrets of a keyword/value connection string.
+
+    Follows conninfo_parse() of libpq: a keyword ends at '=' or at whitespace,
+    whitespace may surround '=', and a value is either quoted with single
+    quotes or ends at the first whitespace; inside a value a backslash escapes
+    the next character. A quoted value may be followed by the next keyword
+    with no whitespace in between, so a masked quoted value stays quoted.
+    The string is read once, so the time is linear in its length. A string
+    that libpq would reject is kept from the point where it stops making sense.
+
+    Args:
+        conninfo (str) -- keyword/value connection string.
+    """
+    parts = []
+    pos = 0
+    length = len(conninfo)
+
+    while pos < length:
+        if conninfo[pos] in CONNINFO_SPACES:
+            parts.append(conninfo[pos])
+            pos += 1
+            continue
+
+        keyword_start = pos
+        while pos < length and conninfo[pos] != '=' and conninfo[pos] not in CONNINFO_SPACES:
+            pos += 1
+        keyword = conninfo[keyword_start:pos]
+
+        while pos < length and conninfo[pos] in CONNINFO_SPACES:
+            pos += 1
+        if pos == length or conninfo[pos] != '=':
+            parts.append(conninfo[keyword_start:])
+            break
+        pos += 1
+        while pos < length and conninfo[pos] in CONNINFO_SPACES:
+            pos += 1
+
+        value_start = pos
+        quoted = pos < length and conninfo[pos] == "'"
+        if quoted:
+            pos += 1
+            while pos < length and conninfo[pos] != "'":
+                pos += 2 if conninfo[pos] == '\\' else 1
+            pos += 1
+        else:
+            while pos < length and conninfo[pos] not in CONNINFO_SPACES:
+                pos += 2 if conninfo[pos] == '\\' else 1
+        pos = min(pos, length)
+        value = conninfo[value_start:pos]
+
+        parts.append(conninfo[keyword_start:value_start])
+        if keyword in CONNINFO_SECRETS and value not in ('', "''"):
+            parts.append("'%s'" % SECRET_MASK if quoted else SECRET_MASK)
+        else:
+            parts.append(value)
+
+    return ''.join(parts)
+
+
+def mask_uri_secrets(conninfo):
+    """Mask the secrets of a URI connection string.
+
+    Follows conninfo_uri_parse_options() of libpq: the user information ends
+    at the first '@' found before any '/', and its password follows the first
+    ':'; the query parameters follow the first '?' after the user information,
+    separated by '&', with percent-encoded keywords. The host and the path are
+    kept as they are, even when they contain text such as '&password='.
+
+    Args:
+        conninfo (str) -- URI connection string.
+    """
+    prefix = [p for p in CONNINFO_URI_PREFIXES if conninfo.startswith(p)][0]
+    rest = conninfo[len(prefix):]
+
+    userinfo = ''
+    userinfo_end = len(rest)
+    for char in '@/':
+        if char in rest:
+            userinfo_end = min(userinfo_end, rest.index(char))
+    if rest[userinfo_end:userinfo_end + 1] == '@':
+        userinfo, rest = rest[:userinfo_end + 1], rest[userinfo_end + 1:]
+        user, colon, password = userinfo[:-1].partition(':')
+        if password:
+            userinfo = user + colon + SECRET_MASK + '@'
+
+    location, question_mark, query = rest.partition('?')
+    if question_mark:
+        params = []
+        for param in query.split('&'):
+            keyword, equal_sign, value = param.partition('=')
+            if equal_sign and value and unquote(keyword) in CONNINFO_SECRETS:
+                param = keyword + equal_sign + SECRET_MASK
+            params.append(param)
+        query = '&'.join(params)
+
+    return prefix + userinfo + location + question_mark + query
 
 
 def main():

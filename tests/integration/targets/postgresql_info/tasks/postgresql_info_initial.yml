@@ -126,6 +126,146 @@
       - result.tablespaces is defined
       - result.roles is defined
 
+  - name: postgresql_info - check that the subscription password is masked
+    assert:
+      that:
+      - result.databases[test_db]['subscriptions'][test_subscription]['subconninfo'] is search('password=\*{8}( |$)')
+      - replication_pass not in result.databases[test_db]['subscriptions'][test_subscription]['subconninfo']
+      - result.databases[test_db]['subscriptions'][test_subscription]['subconninfo'] is search('user=' ~ replication_role)
+
+  - name: postgresql_info - check that the stored connection string keeps the password
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      query: SELECT subconninfo FROM pg_catalog.pg_subscription WHERE subname = %s
+      positional_args:
+      - '{{ test_subscription }}'
+    register: stored_conninfo
+
+  - assert:
+      that:
+      - stored_conninfo.query_result[0].subconninfo is search('password=' ~ replication_pass)
+
+  - name: postgresql_info - create subscriptions with secrets in other forms
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      login_db: '{{ test_db }}'
+      autocommit: true
+      query: >-
+        CREATE SUBSCRIPTION {{ item.name }} CONNECTION '{{ item.conninfo }}'
+        PUBLICATION {{ test_pub }} WITH (connect = false, slot_name = NONE)
+    loop: &other_subscriptions
+    - name: test_uri
+      conninfo: >-
+        postgresql://{{ replication_role }}:{{ replication_pass | urlencode }}@127.0.0.1:{{ primary_port }}/{{ test_db }}?sslpassword=keysecret
+    - name: test_quoted
+      conninfo: >-
+        host=127.0.0.1 port={{ primary_port }} dbname={{ test_db }} user={{ replication_role }} password=''{{ replication_pass }}''sslpassword=keysecret
+    loop_control:
+      label: '{{ item.name }}'
+    register: create_other_subscriptions
+
+  - name: postgresql_info - get the subscriptions with secrets in other forms
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      filter: databases
+    register: other_info
+
+  - name: postgresql_info - check that the secrets are masked and the rest is kept
+    assert:
+      that:
+      - other_info is not changed
+      - other_info.databases[test_db]['subscriptions']['test_uri']['subconninfo'] ==
+        'postgresql://' ~ replication_role ~ ':********@127.0.0.1:' ~ primary_port ~ '/' ~ test_db ~ '?sslpassword=********'
+      - other_info.databases[test_db]['subscriptions']['test_quoted']['subconninfo'] ==
+        'host=127.0.0.1 port=' ~ primary_port ~ ' dbname=' ~ test_db ~ ' user=' ~ replication_role ~ " password='********'sslpassword=********"
+
+  - name: postgresql_info - get the subscriptions with secrets in other forms in check mode
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      filter: databases
+    check_mode: true
+    register: other_info
+
+  - name: postgresql_info - check that the secrets are masked in check mode
+    assert:
+      that:
+      - other_info is not changed
+      - other_info.databases[test_db]['subscriptions']['test_uri']['subconninfo'] is search(':\*{8}@.*sslpassword=\*{8}$')
+      - other_info.databases[test_db]['subscriptions']['test_quoted']['subconninfo'] is search("password='\*{8}'sslpassword=\*{8}$")
+
+  - name: postgresql_info - drop the subscriptions with secrets in other forms
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      login_db: '{{ test_db }}'
+      autocommit: true
+      query: DROP SUBSCRIPTION {{ item.name }}
+    loop: *other_subscriptions
+    loop_control:
+      label: '{{ item.name }}'
+    register: drop_other_subscriptions
+
+  - name: postgresql_info - set primary_conninfo with secrets
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ primary_port }}'
+      autocommit: true
+      query: "{{ item }}"
+    loop:
+    - ALTER SYSTEM SET primary_conninfo = 'host=127.0.0.1 user={{ replication_role }} password=secretpw sslpassword=keysecret'
+    - SELECT pg_reload_conf()
+    register: set_primary_conninfo
+
+  - name: postgresql_info - wait for the server to apply primary_conninfo
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ primary_port }}'
+      query: SELECT setting FROM pg_catalog.pg_settings WHERE name = 'primary_conninfo'
+    register: stored_primary_conninfo
+    until: stored_primary_conninfo.query_result[0].setting is search('password=secretpw')
+    retries: 10
+    delay: 1
+
+  - name: postgresql_info - get the settings with primary_conninfo
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      login_port: '{{ primary_port }}'
+      filter: settings
+    register: settings_info
+
+  - name: postgresql_info - check that the secrets of primary_conninfo are masked
+    assert:
+      that:
+      - settings_info is not changed
+      - settings_info.settings.primary_conninfo.setting ==
+        'host=127.0.0.1 user=' ~ replication_role ~ ' password=******** sslpassword=********'
+      - settings_info.settings.primary_conninfo.pretty_val == settings_info.settings.primary_conninfo.setting
+      - settings_info.settings.primary_conninfo.boot_val == ''
+
+  - name: postgresql_info - reset primary_conninfo
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ primary_port }}'
+      autocommit: true
+      query: "{{ item }}"
+    loop:
+    - ALTER SYSTEM RESET primary_conninfo
+    - SELECT pg_reload_conf()
+    register: reset_primary_conninfo
+
   - name: Set full server version as X.Y.Z
     set_fact:
       version_full: '{{ result.version.major }}.{{ result.version.minor }}.{{ result.version.patch }}'
