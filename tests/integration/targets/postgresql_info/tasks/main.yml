@@ -9,5 +9,8 @@
 # For testing getting publication and subscription info
 - import_tasks: setup_publication.yml
 
+# Tests of val_in_bytes in settings
+- import_tasks: postgresql_info_settings.yml
+
 # Initial CI tests of postgresql_info module
 - import_tasks: postgresql_info_initial.yml
