@@ -215,7 +215,7 @@ EXAMPLES = r'''
 # You should precheck such a value and define it as NULL when undefined.
 # For example:
 - name: When undefined, set to NULL
-  set_fact:
+  ansible.builtin.set_fact:
     my_var: NULL
   when: my_var is undefined
 
@@ -240,22 +240,24 @@ EXAMPLES = r'''
 RETURN = r'''
 query:
     description:
-    - Executed query.
-    - When reading several queries from a file, it contains only the last one.
+    - Executed query, with the arguments substituted.
+    - When O(query) is a list, it contains only the last one.
+      A string with several statements is returned whole.
     returned: success
     type: str
     sample: 'SELECT * FROM bar'
 statusmessage:
     description:
     - Attribute containing the message returned by the command.
-    - When reading several queries from a file, it contains a message of the last one.
+    - When O(query) is a list, it contains the message of the last one.
     returned: success
     type: str
     sample: 'INSERT 0 1'
 query_result:
     description:
     - List of dictionaries in column:value form representing returned rows.
-    - When running queries from a file, returns result of the last query.
+    - An empty dictionary when the query returns no rows.
+    - When O(query) is a list, it contains the result of the last one.
     returned: success
     type: list
     elements: dict
@@ -270,6 +272,7 @@ query_list:
 query_all_results:
     description:
     - List containing results of all queries executed (one sublist for every query).
+    - The result of a query that returns no rows is an empty dictionary.
     returned: success
     type: list
     elements: list
@@ -277,9 +280,9 @@ query_all_results:
 rowcount:
     description:
     - Number of produced or affected rows.
-    - When using a script with multiple queries,
-      it contains a total number of produced or affected rows.
-    returned: changed
+    - When O(query) is a list,
+      it contains the total number of produced or affected rows.
+    returned: success
     type: int
     sample: 5
 execution_time_ms:
