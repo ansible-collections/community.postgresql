@@ -27,6 +27,7 @@ elif sys.version_info[0] == 2:
 ])
 def test_single_quotes_are_doubled_in_string_literals(mocker, method, params, query):
     """Tests that a single quote in the file, the program or a quoted option does not end the string literal"""
+    mocker.patch('%s.get_client_encoding' % PgCopyData.__module__, return_value='utf-8')
     module = mocker.MagicMock(check_mode=False)
     module.params = dict(copy_from=None, copy_to=None, src=None, dst=None, columns=None, options=None, program=False)
     module.params.update(params)
@@ -40,3 +41,20 @@ def test_single_quotes_are_doubled_in_string_literals(mocker, method, params, qu
     cursor.execute.assert_called_once_with(query)
     assert data.executed_queries == [query]
     module.fail_json.assert_not_called()
+
+
+def test_quoted_literal_is_decoded_with_the_client_encoding(mocker):
+    """Tests that a literal quoted by psycopg2, which returns bytes, is decoded with the client encoding"""
+    mocker.patch('%s.get_client_encoding' % PgCopyData.__module__, return_value='iso8859_1')
+    module = mocker.MagicMock(check_mode=False)
+    module.params = dict(copy_from=None, copy_to=u'/tmp/caf\xe9.csv', src='acme', dst=None, columns=None,
+                         options=None, program=False)
+    cursor = mocker.MagicMock()
+    cursor.mogrify.side_effect = lambda query, params: (u"'%s'" % params[0]).encode('iso8859_1')
+    data = PgCopyData(module, cursor)
+
+    data.copy_to()
+
+    query = u"COPY \"acme\" TO '/tmp/caf\xe9.csv'"
+    cursor.execute.assert_called_once_with(query)
+    assert data.executed_queries == [query]

@@ -184,7 +184,7 @@ dst:
 '''
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.common.text.converters import to_native
+from ansible.module_utils.common.text.converters import to_native, to_text
 from ansible_collections.community.postgresql.plugins.module_utils.database import (
     check_input,
     pg_quote_identifier,
@@ -192,7 +192,7 @@ from ansible_collections.community.postgresql.plugins.module_utils.database impo
 from ansible_collections.community.postgresql.plugins.module_utils.postgres import (
     connect_to_db,
     ensure_required_libs,
-    exec_sql, get_conn_params,
+    exec_sql, get_client_encoding, get_conn_params,
     pg_cursor_args,
     postgres_common_argument_spec,
 )
@@ -298,8 +298,12 @@ class PgCopyData(object):
                 self.changed = True
 
     def __quote_literal(self, value):
-        """Quote a value as a string literal, the way the database driver does."""
-        return to_native(self.cursor.mogrify('%s', (to_native(value),)))
+        """Quote a value as a string literal, the way the database driver does.
+
+        psycopg2 returns the quoted value as bytes in the client encoding.
+        """
+        return to_text(self.cursor.mogrify('%s', (to_native(value),)),
+                       encoding=get_client_encoding(self.cursor.connection))
 
     def __transform_options(self):
         """Transform options dict into a suitable string."""
