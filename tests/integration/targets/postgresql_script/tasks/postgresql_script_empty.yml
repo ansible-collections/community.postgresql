@@ -1,0 +1,96 @@
+# A script without statements (empty or with only comments) gets an
+# empty query response from the server. With Psycopg 2 the module fails
+# with "can't execute an empty query"; with Psycopg 3 it runs the script
+# with a warning and returns no status message and no rows.
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: '{{ db_default }}'
+  block:
+  - name: Copy script files
+    become: true
+    copy:
+      src: '{{ item }}'
+      dest: '~{{ pg_user }}/{{ item }}'
+      owner: '{{ pg_user }}'
+      force: true
+    loop:
+    - test15.sql
+    - test16.sql
+
+  # The modules use Psycopg 3 when version 3.1 or later is installed,
+  # Psycopg 2 otherwise.
+  - name: Get the installed Psycopg 3 version
+    command: "{{ ansible_python.executable }} -c 'import psycopg; print(psycopg.__version__)'"
+    register: psycopg3_version
+    changed_when: false
+    failed_when: false
+
+  - name: Set the driver used by the modules
+    set_fact:
+      uses_psycopg3: "{{ psycopg3_version.rc == 0 and psycopg3_version.stdout is version('3.1', '>=') }}"
+
+  - name: Run an empty script
+    <<: *task_parameters
+    postgresql_script:
+      <<: *pg_parameters
+      path: '~{{ pg_user }}/test15.sql'
+    ignore_errors: true
+
+  - name: Check the result with Psycopg 3
+    assert:
+      that:
+      - result is not failed
+      - result is changed
+      - result.query == ''
+      - result.statusmessage is none
+      - result.rowcount == -1
+      - result.query_result == {}
+      - result.warnings | default([]) | select('search', 'contains no statements') | list | length == 1
+    when: uses_psycopg3
+
+  - name: Check the result with Psycopg 2
+    assert:
+      that:
+      - result is failed
+      - result.msg is search("can't execute an empty query")
+    when: not uses_psycopg3
+
+  - name: Run a script with only comments
+    <<: *task_parameters
+    postgresql_script:
+      <<: *pg_parameters
+      path: '~{{ pg_user }}/test16.sql'
+    ignore_errors: true
+
+  - name: Check the result with Psycopg 3
+    assert:
+      that:
+      - result is not failed
+      - result is changed
+      - result.statusmessage is none
+      - result.rowcount == -1
+      - result.query_result == {}
+      - result.warnings | default([]) | select('search', 'contains no statements') | list | length == 1
+    when: uses_psycopg3
+
+  - name: Check the result with Psycopg 2
+    assert:
+      that:
+      - result is failed
+      - result.msg is search("can't execute an empty query")
+    when: not uses_psycopg3
+
+  - name: Check the commented statements were not executed
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT to_regclass('test_empty_script') IS NULL AS absent
+
+  - assert:
+      that:
+      - result.query_result[0].absent
