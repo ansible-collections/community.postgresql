@@ -89,8 +89,10 @@ attributes:
     details:
       - The module executes arbitrary user-supplied SQL commands and cannot determine whether a given query
         would modify state. For non-read-only queries, state change is set based on the PostgreSQL
-        RV(statusmessage) heuristic (e.g., C(INSERT)/C(UPDATE)/C(DELETE) with non-zero affected rows
+        RV(statusmessage) heuristic (e.g., C(INSERT)/C(UPDATE)/C(DELETE)/C(MERGE) with non-zero affected rows
         report C(changed=true), regardless of the state which existed before the query execution).
+      - C(SELECT) statements that return rows and C(SHOW) report C(changed=false).
+        C(CREATE TABLE AS), C(SELECT INTO) and C(CREATE MATERIALIZED VIEW) report C(changed=true).
 
 author:
 - Felix Archambault (@archf)
@@ -278,7 +280,6 @@ execution_time_ms:
     version_added: '3.10.0'
 '''
 
-import re
 import time
 
 from ansible.module_utils.common.text.converters import to_native
@@ -310,6 +311,36 @@ elif HAS_PSYCOPG:
 # ===========================================
 # Module execution.
 #
+
+
+def is_changed(statusmessage, returns_rows):
+    """Tell whether a statement changed the database, judging by its command tag.
+
+    A SELECT that returns rows and a SHOW only read. CREATE TABLE AS, SELECT INTO
+    and CREATE MATERIALIZED VIEW have the same "SELECT <rows>" tag but return no
+    rows: they create a relation. INSERT, UPDATE, DELETE and MERGE change the
+    database when the row count, the last word of the tag, is not zero.
+    Any other command counts as a change.
+
+    Args:
+        statusmessage (str) -- command tag returned by the server, e.g. "INSERT 0 1".
+        returns_rows (bool) -- the statement returned a result set (cursor.description is set).
+
+    Returns True if the statement changed the database, False otherwise.
+    """
+    words = statusmessage.split()
+    command = words[0]
+
+    if command == 'SHOW':
+        return False
+
+    if command == 'SELECT':
+        return not returns_rows
+
+    if command in ('INSERT', 'UPDATE', 'DELETE', 'MERGE'):
+        return words[-1] != '0'
+
+    return True
 
 
 def execute_and_return_time(cursor, query, args):
@@ -455,22 +486,8 @@ def main():
 
             query_all_results.append(query_result)
 
-            if 'SELECT' not in statusmessage and 'SHOW' not in statusmessage:
-                if re.search(re.compile(r'(UPDATE|INSERT|DELETE)'), statusmessage):
-                    s = statusmessage.split()
-                    if len(s) == 3:
-                        if s[2] != '0':
-                            changed = True
-
-                    elif len(s) == 2:
-                        if s[1] != '0':
-                            changed = True
-
-                    else:
-                        changed = True
-
-                else:
-                    changed = True
+            if is_changed(statusmessage, cursor.description is not None):
+                changed = True
 
         except Exception as e:
             if not autocommit:
