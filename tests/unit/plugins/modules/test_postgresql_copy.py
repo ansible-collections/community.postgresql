@@ -47,7 +47,7 @@ def test_quoted_literal_is_decoded_with_the_client_encoding(mocker):
     """Tests that a literal quoted by psycopg2, which returns bytes, is decoded with the client encoding"""
     mocker.patch('%s.get_client_encoding' % PgCopyData.__module__, return_value='iso8859_1')
     module = mocker.MagicMock(check_mode=False)
-    module.params = dict(copy_from=None, copy_to=u'/tmp/caf\xe9.csv', src='acme', dst=None, columns=None,
+    module.params = dict(copy_from=None, copy_to=u'/tmp/\xe9t\xe9.csv', src='acme', dst=None, columns=None,
                          options=None, program=False)
     cursor = mocker.MagicMock()
     cursor.mogrify.side_effect = lambda query, params: (u"'%s'" % params[0]).encode('iso8859_1')
@@ -55,6 +55,6 @@ def test_quoted_literal_is_decoded_with_the_client_encoding(mocker):
 
     data.copy_to()
 
-    query = u"COPY \"acme\" TO '/tmp/caf\xe9.csv'"
+    query = u"COPY \"acme\" TO '/tmp/\xe9t\xe9.csv'"
     cursor.execute.assert_called_once_with(query)
     assert data.executed_queries == [query]
