@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_tablespace - no longer created or dropped the tablespace in check mode. The ``CREATE TABLESPACE`` or ``DROP TABLESPACE`` statement is now only returned in ``queries`` (https://github.com/ansible-collections/community.postgresql/pull/1072).
