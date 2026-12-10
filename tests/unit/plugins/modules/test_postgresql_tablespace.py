@@ -35,6 +35,8 @@ def run_main(mocker, exists, check_mode, **params):
     mocker.patch.object(postgresql_tablespace, 'AnsibleModule', return_value=module)
     mocker.patch.object(postgresql_tablespace, 'ensure_required_libs')
     mocker.patch.object(postgresql_tablespace, 'get_conn_params', return_value={})
+    # None when no psycopg is installed, as in the unit test environment
+    mocker.patch.object(postgresql_tablespace, 'pg_cursor_args', {})
     db_connection = mocker.MagicMock()
     mocker.patch.object(postgresql_tablespace, 'connect_to_db', return_value=(db_connection, None))
     set_autocommit = mocker.patch.object(postgresql_tablespace, 'set_autocommit')
