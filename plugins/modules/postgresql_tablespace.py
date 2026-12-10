@@ -80,11 +80,7 @@ options:
 
 attributes:
   check_mode:
-    support: partial
-    details:
-      - I(state=absent) and I(state=present) (the second one if the tablespace doesn't exist) do not
-        support check mode because the corresponding PostgreSQL DROP and CREATE TABLESPACE commands
-        can not be run inside the transaction block.
+    support: full
   idempotent:
     support: full
 
@@ -281,23 +277,36 @@ class PgTablespace(object):
 
             self.comment = res[0]["comment"] if res[0]["comment"] is not None else ''
 
-    def create(self, location):
+    def create(self, location, check_mode=False):
         """Create tablespace.
 
         Return True if success, otherwise, return False.
 
         args:
             location (str) -- tablespace directory path in the FS
+            check_mode (bool) -- if True, only add the query to executed_queries
         """
         query = ('CREATE TABLESPACE %s LOCATION \'%s\'' % (pg_quote_name(self.name), location))
+        if check_mode:
+            self.executed_queries.append(query)
+            return True
+
         return exec_sql(self, query, return_bool=True)
 
-    def drop(self):
+    def drop(self, check_mode=False):
         """Drop tablespace.
 
         Return True if success, otherwise, return False.
+
+        args:
+            check_mode (bool) -- if True, only add the query to executed_queries
         """
-        return exec_sql(self, 'DROP TABLESPACE %s' % pg_quote_name(self.name), return_bool=True)
+        query = 'DROP TABLESPACE %s' % pg_quote_name(self.name)
+        if check_mode:
+            self.executed_queries.append(query)
+            return True
+
+        return exec_sql(self, query, return_bool=True)
 
     def set_owner(self, new_owner):
         """Set tablespace owner.
@@ -449,19 +458,21 @@ def main():
             module.fail_json(msg="'location' parameter must be passed with "
                                  "state=present if the tablespace doesn't exist")
 
-        # Because CREATE TABLESPACE can not be run inside the transaction block:
-        autocommit = True
-        set_autocommit(db_connection, True)
+        if not module.check_mode:
+            # Because CREATE TABLESPACE can not be run inside the transaction block:
+            autocommit = True
+            set_autocommit(db_connection, True)
 
-        changed = tblspace.create(location)
+        changed = tblspace.create(location, module.check_mode)
 
     # Drop existing tablespace:
     elif tblspace.exists and state == 'absent':
-        # Because DROP TABLESPACE can not be run inside the transaction block:
-        autocommit = True
-        set_autocommit(db_connection, True)
+        if not module.check_mode:
+            # Because DROP TABLESPACE can not be run inside the transaction block:
+            autocommit = True
+            set_autocommit(db_connection, True)
 
-        changed = tblspace.drop()
+        changed = tblspace.drop(module.check_mode)
 
     if state == 'present':
         # Refresh information:
