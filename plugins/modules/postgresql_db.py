@@ -280,6 +280,7 @@ executed_commands:
 
 import os
 import subprocess
+import tempfile
 import traceback
 from shlex import quote as shlex_quote
 
@@ -640,19 +641,33 @@ def db_restore(module, target, target_opts="",
         env = os.environ.copy()
         if password:
             env["PGPASSWORD"] = password
-        p1 = subprocess.Popen([comp_prog_path, target], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        p2 = subprocess.Popen(cmd, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True, env=env)
-        (stdout2, stderr2) = p2.communicate()
-        p1.stdout.close()
-        p1.wait()
+        # Pass the dump on stdin: zcat on macOS looks for "<target>.Z"
+        # when it gets a file name.
+        try:
+            source = open(target, 'rb')
+        except (IOError, OSError) as e:
+            return 1, '', to_native(e), 'cmd: ****'
+        # The decompressor's stderr goes to a temporary file rather than a
+        # pipe, which nothing reads until the restore ends: a pipe could
+        # fill up and block the decompressor.
+        with source, tempfile.TemporaryFile() as err1:
+            p1 = subprocess.Popen([comp_prog_path], stdin=source, stdout=subprocess.PIPE, stderr=err1)
+            p2 = subprocess.Popen(cmd, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True, env=env)
+            (stdout2, stderr2) = p2.communicate()
+            p1.stdout.close()
+            p1.wait()
+            err1.seek(0)
+            stderr1 = err1.read()
         # Check the restore program first: when it exits early (bad option,
         # failed login), the decompressor is killed by SIGPIPE and has
         # nothing useful on stderr, so its result would hide the real error.
         if p2.returncode != 0:
             return p2.returncode, '', stderr2, 'cmd: ****'
         if p1.returncode != 0:
-            stderr1 = p1.stderr.read()
-            return p1.returncode, '', stderr1, 'cmd: ****'
+            # The decompressor reads stdin, so its message names "stdin"
+            # rather than the dump file.
+            msg = 'Failed to decompress {0}: {1}'.format(target, to_native(stderr1).strip())
+            return p1.returncode, '', msg, 'cmd: ****'
         return p2.returncode, '', stderr2, 'cmd: ****'
     else:
         if any(substring in cmd for substring in ['--format=Directory', '--format=Custom']):
