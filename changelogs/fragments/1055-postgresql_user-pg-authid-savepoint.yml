@@ -1,3 +1,0 @@
-bugfixes:
-  - postgresql_user - kept ``session_role`` when the role could not read ``pg_authid``, as on AWS RDS or Azure Database. The module rolled back the transaction to read ``pg_roles`` instead, which undid ``SET ROLE``, so the rest of the task ran as ``login_user`` (https://github.com/ansible-collections/community.postgresql/issues/503, https://github.com/ansible-collections/community.postgresql/pull/1055).
-  - postgresql_user - no longer undid the ``ALTER USER`` that changed ``role_attr_flags`` with ``no_password_changes=true`` when the role could not read ``pg_authid``, after which the task reported no change (https://github.com/ansible-collections/community.postgresql/pull/1055).
