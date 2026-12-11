@@ -301,7 +301,7 @@ def exec_sql(obj, query, query_params=None, return_bool=False, add_to_executed=T
     return False
 
 
-def get_conn_params(module, params_dict, warn_db_default=True):
+def get_conn_params(module, params_dict, warn_db_default=True, dbname=None):
     """Get connection parameters from the passed dictionary.
 
     Return a dictionary with parameters to connect to PostgreSQL server.
@@ -312,6 +312,9 @@ def get_conn_params(module, params_dict, warn_db_default=True):
 
     Kwargs:
         warn_db_default (bool) -- warn that the default DB is used (default True)
+        dbname (str) -- database chosen by the calling module, for example
+            to visit each database in turn; it overrides the database given in
+            params_dict, connect_params included (default None)
     """
 
     # To use defaults values, keyword arguments must be absent, so
@@ -327,29 +330,22 @@ def get_conn_params(module, params_dict, warn_db_default=True):
         "ssl_key": "sslkey",
     }
 
-    # Might be different in the modules:
+    # psycopg2 older than 2.7.0 documents "database" as the keyword argument
+    # for the database name; newer drivers use the libpq name "dbname".
     if PSYCOPG_VERSION >= LooseVersion("2.7.0"):
-        if params_dict.get('db'):
-            params_map['db'] = 'dbname'
-        elif params_dict.get('database'):
-            params_map['database'] = 'dbname'
-        elif params_dict.get('login_db'):
-            params_map['login_db'] = 'dbname'
-        else:
-            if warn_db_default:
-                module.warn('Database name has not been passed, '
-                            'used default database to connect to.')
+        db_key = 'dbname'
     else:
-        if params_dict.get('db'):
-            params_map['db'] = 'database'
-        elif params_dict.get('database'):
-            params_map['database'] = 'database'
-        elif params_dict.get('login_db'):
-            params_map['login_db'] = 'database'
-        else:
-            if warn_db_default:
-                module.warn('Database name has not been passed, '
-                            'used default database to connect to.')
+        db_key = 'database'
+
+    # The database parameter name might be different in the modules:
+    for key in ('db', 'database', 'login_db'):
+        if params_dict.get(key):
+            params_map[key] = db_key
+            break
+    else:
+        if warn_db_default and dbname is None:
+            module.warn('Database name has not been passed, '
+                        'used default database to connect to.')
 
     kw = dict((params_map[k], v) for (k, v) in params_dict.items()
               if k in params_map and v != '' and v is not None)
@@ -365,6 +361,14 @@ def get_conn_params(module, params_dict, warn_db_default=True):
     # If connect_params is specified, merge it together
     if params_dict.get("connect_params"):
         kw.update(params_dict["connect_params"])
+
+    # connect_params may name the database with either key. Keep only the key
+    # the driver expects: psycopg2 2.7.0 and later refuse both keys together,
+    # and psycopg 3 does not accept "database".
+    if dbname is not None:
+        kw.pop('dbname', None)
+        kw.pop('database', None)
+        kw[db_key] = dbname
 
     return kw
 

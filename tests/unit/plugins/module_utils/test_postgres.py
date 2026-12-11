@@ -413,6 +413,50 @@ class TestGetConnParams():
         assert pg.get_conn_params(m_ansible_module, INPUT_DICT, warn_db_default=False) == EXPECTED_DICT
         assert m_ansible_module.warn_msg == ''
 
+    @pytest.mark.parametrize("psycopg_version,db_key", [
+        ("2.5.1", "database"),
+        ("2.7.0", "dbname"),
+        ("3.1.0", "dbname"),
+    ])
+    @pytest.mark.parametrize("params", [
+        {},
+        {"login_db": "postgres"},
+        {"connect_params": {"dbname": "postgres"}},
+        {"connect_params": {"database": "postgres"}},
+        {"login_db": "postgres", "connect_params": {"dbname": "postgres", "connect_timeout": 30}},
+    ])
+    def test_get_conn_params_dbname(self, m_ansible_module, monkeypatch,
+                                    psycopg_version, db_key, params):
+        """Test get_conn_params(), the dbname kwarg overrides every database parameter."""
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion(psycopg_version))
+        monkeypatch.setattr(m_ansible_module, 'warn_msg', '')
+        params_dict = dict(m_ansible_module.params, login_host="db.example.org", **params)
+
+        kw = pg.get_conn_params(m_ansible_module, params_dict, dbname="acme")
+
+        assert kw[db_key] == "acme"
+        assert "dbname" not in kw or db_key == "dbname"
+        assert "database" not in kw or db_key == "database"
+        assert kw["host"] == "db.example.org"
+        if "connect_timeout" in params.get("connect_params", {}):
+            assert kw["connect_timeout"] == 30
+        assert m_ansible_module.warn_msg == ''
+
+    @pytest.mark.parametrize("psycopg_version,db_key", [
+        ("2.5.1", "database"),
+        ("2.7.0", "dbname"),
+    ])
+    def test_get_conn_params_db_key(self, m_ansible_module, monkeypatch,
+                                    psycopg_version, db_key):
+        """Test get_conn_params(), the database key depends on the psycopg version."""
+        monkeypatch.setattr(pg, 'PSYCOPG_VERSION', LooseVersion(psycopg_version))
+        params_dict = dict(m_ansible_module.params, login_db="postgres")
+
+        kw = pg.get_conn_params(m_ansible_module, params_dict)
+
+        assert kw[db_key] == "postgres"
+        assert len([k for k in ("dbname", "database") if k in kw]) == 1
+
 
 class TestListToPgArray():
 
