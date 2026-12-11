@@ -37,7 +37,6 @@ options:
     - I(state=present) implies the tablespace must be created if it doesn't exist.
     - I(state=absent) implies the tablespace must be removed if present.
       I(state=absent) is mutually exclusive with I(location), I(owner), i(set).
-    - See the Notes section for information about check mode restrictions.
     type: str
     default: present
     choices: [ absent, present ]
