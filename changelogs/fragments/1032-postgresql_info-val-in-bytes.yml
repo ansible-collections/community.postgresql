@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_info - returned ``val_in_bytes`` for every memory unit that ``pg_settings`` shows, so parameters in bytes such as ``wal_segment_size`` or ``track_activity_query_size``, and block sizes other than ``8kB``, no longer lacked it (https://github.com/ansible-collections/community.postgresql/pull/1032).

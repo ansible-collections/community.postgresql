@@ -4,6 +4,45 @@ Community PostgreSQL Collection Release Notes
 
 .. contents:: Topics
 
+v5.1.5
+======
+
+Release Summary
+---------------
+
+This is a patch release of the ``community.postgresql`` collection.
+This changelog contains all changes to the modules and plugins in this collection
+that have been made after the previous release.
+
+Bugfixes
+--------
+
+- postgres module_utils - with psycopg 3, infinite ``date`` and ``timestamp`` values no longer failed to load; they were loaded as the largest and smallest Python values, as with psycopg2 and as for ``timestamptz`` (https://github.com/ansible-collections/community.postgresql/pull/1040).
+- postgresql_db - pass compressed dumps (``.gz``, ``.bz2`` and ``.xz``) to the decompressor on stdin when restoring, so restoring a ``.gz`` dump no longer fails on macOS, where ``zcat`` looks for a ``.Z`` file (https://github.com/ansible-collections/community.postgresql/issues/475).
+- postgresql_db - quote the ``target`` path when restoring a ``.sql`` dump, so paths with spaces or shell special characters no longer break the ``psql`` command (https://github.com/ansible-collections/community.postgresql/pull/1037).
+- postgresql_db - when the decompressor fails during a restore, the error message now names the dump file, and a large amount of decompressor error output can no longer block the restore (https://github.com/ansible-collections/community.postgresql/pull/1036).
+- postgresql_ext - compared ``comment`` in check mode with the comment that ``CREATE EXTENSION`` sets, from the control file of the version it installs, when the extension was not installed, so the task no longer failed with ``'NoneType' object is not subscriptable`` (https://github.com/ansible-collections/community.postgresql/pull/1029).
+- postgresql_ext - no longer failed with ``Extension ... is not available`` or ``no default_version available in extension control file`` when dropping an extension, or when keeping an installed extension without ``version``, while the extension was not available on the server or its control file had no ``default_version`` (https://github.com/ansible-collections/community.postgresql/pull/1028).
+- postgresql_ext - no longer returned the default version of the extension as ``version`` in check mode when only ``comment`` changed on an extension installed at another version (https://github.com/ansible-collections/community.postgresql/pull/1028).
+- postgresql_info - connected to each database to collect its information when ``connect_params`` contained ``dbname``, so the namespaces, extensions, languages and publications of every database were no longer read from the database named in ``connect_params`` (https://github.com/ansible-collections/community.postgresql/pull/1033).
+- postgresql_info - ignored whitespace around ``filter`` values and empty values, so a trailing comma as in ``version,`` no longer failed with ``string index out of range``, ``!settings, !roles`` no longer collected nothing and ``ver*, rol*`` no longer skipped the roles; a ``filter`` with only blank or empty values was treated as an omitted ``filter`` and collected every subset (https://github.com/ansible-collections/community.postgresql/pull/1031).
+- postgresql_info - masked the values of ``password``, ``sslpassword`` and ``oauth_client_secret`` in the ``subconninfo`` connection string of subscriptions and in the ``primary_conninfo`` setting, so these secrets no longer appeared in plain text in the module output and in Ansible logs (https://github.com/ansible-collections/community.postgresql/pull/1034).
+- postgresql_info - returned ``val_in_bytes`` for every memory unit that ``pg_settings`` shows, so parameters in bytes such as ``wal_segment_size`` or ``track_activity_query_size``, and block sizes other than ``8kB``, no longer lacked it (https://github.com/ansible-collections/community.postgresql/pull/1032).
+- postgresql_publication - add missing version guard for publish_via_partition_root (https://github.com/ansible-collections/community.postgresql/pull/1054).
+- postgresql_query - ``CREATE TABLE AS``, ``SELECT INTO`` and ``CREATE MATERIALIZED VIEW`` no longer reported ``changed=false``, and a ``MERGE`` that affected no rows no longer reported ``changed=true`` (https://github.com/ansible-collections/community.postgresql/pull/1038).
+- postgresql_query - a missing ``query``, an empty list of queries, a ``query`` that was neither a string nor a list, and, with psycopg 3, a query without statements (only blanks or comments) no longer failed with a Python error such as ``'NoneType' object is not iterable``; the module reported a clear message instead and ``query`` became a documented required option (https://github.com/ansible-collections/community.postgresql/pull/1039).
+- postgresql_query, postgresql_script - ``search_path`` no longer failed with a Python traceback and an SQL syntax error for schema names such as ``my-schema`` or ``$user``, and its elements were no longer run as SQL; the value was passed to ``set_config()`` as a parameter, with the rules of ``search_path`` in ``postgresql.conf`` (https://github.com/ansible-collections/community.postgresql/pull/1041).
+- postgresql_query, postgresql_script - a list of lists in ``positional_args`` or ``named_args`` is now passed as a multidimensional array instead of an invalid array literal that failed or passed corrupted elements such as ``'a'`` with quotes. A list that only wraps another list is still passed as the inner list, but its strings are now quoted and ``None`` is now passed as ``NULL``, as in a flat list; before, strings kept single quotes and ``None`` was passed as the text ``None``, so rows written earlier from such arguments may hold those values (https://github.com/ansible-collections/community.postgresql/pull/1043).
+- postgresql_query, postgresql_script - a query returning ``bytea`` or range values, ``uuid``, ``inet``, ``cidr`` or multirange values with psycopg 3, or ``numeric`` or ``interval`` values inside arrays, no longer made the task fail because Ansible could not return the value; these values were returned as text, as PostgreSQL prints them, so with psycopg 3 an empty multirange was returned as ``{}`` instead of an empty list (https://github.com/ansible-collections/community.postgresql/pull/1040).
+- postgresql_query, postgresql_script - with psycopg2 and a client encoding other than UTF-8 (``encoding`` option or database encoding), non-ASCII text in the query no longer made the task fail after the query ran; the executed query was returned decoded from the client encoding (https://github.com/ansible-collections/community.postgresql/pull/1042).
+- postgresql_script - a script file that was not valid UTF-8 was no longer read as UTF-8 regardless of ``encoding``, which made the task fail; such a file was read in the client encoding, and a file valid in neither failed with a clear message (https://github.com/ansible-collections/community.postgresql/pull/1042).
+- postgresql_script - with Psycopg 3, a script file without statements (empty or with only comments) no longer ran silently; the module showed a warning. With Psycopg 2 such a script still fails with ``can't execute an empty query`` (https://github.com/ansible-collections/community.postgresql/pull/1047).
+- postgresql_script - with Psycopg 3, return ``statusmessage``, ``rowcount`` and ``query_result`` of the last statement of a script, as documented and as with Psycopg 2, instead of those of the first statement (and an empty ``query_result`` when an earlier statement returned no rows). A script wrapped in ``BEGIN`` and ``COMMIT`` now reports ``COMMIT`` instead of ``BEGIN`` as ``statusmessage`` (https://github.com/ansible-collections/community.postgresql/pull/1045).
+- postgresql_sequence - no longer left ``minvalue``, ``maxvalue`` and ``start`` out of ``CREATE SEQUENCE`` when they were set to ``0``, so PostgreSQL used its defaults instead (https://github.com/ansible-collections/community.postgresql/pull/1071).
+- postgresql_user - kept ``session_role`` when the role could not read ``pg_authid``, as on AWS RDS or Azure Database. The module rolled back the transaction to read ``pg_roles`` instead, which undid ``SET ROLE``, so the rest of the task ran as ``login_user`` (https://github.com/ansible-collections/community.postgresql/issues/503, https://github.com/ansible-collections/community.postgresql/pull/1055).
+- postgresql_user - no longer undid the ``ALTER USER`` that changed ``role_attr_flags`` with ``no_password_changes=true`` when the role could not read ``pg_authid``, after which the task reported no change (https://github.com/ansible-collections/community.postgresql/pull/1055).
+- postgresql_user_obj_stat_info - no longer failed with ``relation ... does not exist`` when a table, an index or their schema had upper-case letters in its name, or with a similar error for names with spaces, dots or double quotes. The names are now quoted when the module reads the sizes (https://github.com/ansible-collections/community.postgresql/pull/1070).
+
 v5.1.4
 ======
 

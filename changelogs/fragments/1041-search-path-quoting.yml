@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_query, postgresql_script - ``search_path`` no longer failed with a Python traceback and an SQL syntax error for schema names such as ``my-schema`` or ``$user``, and its elements were no longer run as SQL; the value was passed to ``set_config()`` as a parameter, with the rules of ``search_path`` in ``postgresql.conf`` (https://github.com/ansible-collections/community.postgresql/pull/1041).

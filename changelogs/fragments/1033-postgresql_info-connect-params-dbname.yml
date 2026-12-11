@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_info - connected to each database to collect its information when ``connect_params`` contained ``dbname``, so the namespaces, extensions, languages and publications of every database were no longer read from the database named in ``connect_params`` (https://github.com/ansible-collections/community.postgresql/pull/1033).

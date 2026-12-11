@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_user_obj_stat_info - no longer failed with ``relation ... does not exist`` when a table, an index or their schema had upper-case letters in its name, or with a similar error for names with spaces, dots or double quotes. The names are now quoted when the module reads the sizes (https://github.com/ansible-collections/community.postgresql/pull/1070).

@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_script - with Psycopg 3, a script file without statements (empty or with only comments) no longer ran silently; the module showed a warning. With Psycopg 2 such a script still fails with ``can't execute an empty query`` (https://github.com/ansible-collections/community.postgresql/pull/1047).
