@@ -184,6 +184,7 @@ dst:
 '''
 
 from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils.common.text.converters import to_native, to_text
 from ansible_collections.community.postgresql.plugins.module_utils.database import (
     check_input,
     pg_quote_identifier,
@@ -191,7 +192,7 @@ from ansible_collections.community.postgresql.plugins.module_utils.database impo
 from ansible_collections.community.postgresql.plugins.module_utils.postgres import (
     connect_to_db,
     ensure_required_libs,
-    exec_sql, get_conn_params,
+    exec_sql, get_client_encoding, get_conn_params,
     pg_cursor_args,
     postgres_common_argument_spec,
 )
@@ -246,7 +247,7 @@ class PgCopyData(object):
         if self.module.params.get('program'):
             query_fragments.append('PROGRAM')
 
-        query_fragments.append("'%s'" % self.src)
+        query_fragments.append(self.__quote_literal(self.src))
 
         if self.module.params.get('options'):
             query_fragments.append(self.__transform_options())
@@ -281,7 +282,7 @@ class PgCopyData(object):
         if self.module.params.get('program'):
             query_fragments.append('PROGRAM')
 
-        query_fragments.append("'%s'" % self.dst)
+        query_fragments.append(self.__quote_literal(self.dst))
 
         if self.module.params.get('options'):
             query_fragments.append(self.__transform_options())
@@ -296,11 +297,19 @@ class PgCopyData(object):
             if exec_sql(self, ' '.join(query_fragments), return_bool=True):
                 self.changed = True
 
+    def __quote_literal(self, value):
+        """Quote a value as a string literal, the way the database driver does.
+
+        psycopg2 returns the quoted value as bytes in the client encoding.
+        """
+        return to_text(self.cursor.mogrify('%s', (to_native(value),)),
+                       encoding=get_client_encoding(self.cursor.connection))
+
     def __transform_options(self):
         """Transform options dict into a suitable string."""
         for (key, val) in self.module.params['options'].items():
             if key.upper() in self.opt_need_quotes:
-                self.module.params['options'][key] = "'%s'" % val
+                self.module.params['options'][key] = self.__quote_literal(val)
 
         opt = ['%s %s' % (key, val) for (key, val) in self.module.params['options'].items()]
         return '(%s)' % ', '.join(opt)
