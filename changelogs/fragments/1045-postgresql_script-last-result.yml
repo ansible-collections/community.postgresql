@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_script - with Psycopg 3, return ``statusmessage``, ``rowcount`` and ``query_result`` of the last statement of a script, as documented and as with Psycopg 2, instead of those of the first statement (and an empty ``query_result`` when an earlier statement returned no rows). A script wrapped in ``BEGIN`` and ``COMMIT`` now reports ``COMMIT`` instead of ``BEGIN`` as ``statusmessage`` (https://github.com/ansible-collections/community.postgresql/pull/1045).

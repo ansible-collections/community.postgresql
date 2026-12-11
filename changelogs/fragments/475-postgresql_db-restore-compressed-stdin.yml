@@ -1,3 +1,0 @@
-bugfixes:
-  - postgresql_db - pass compressed dumps (``.gz``, ``.bz2`` and ``.xz``) to the decompressor on stdin when restoring, so restoring a ``.gz`` dump no longer fails on macOS, where ``zcat`` looks for a ``.Z`` file (https://github.com/ansible-collections/community.postgresql/issues/475).
-  - postgresql_db - when the decompressor fails during a restore, the error message now names the dump file, and a large amount of decompressor error output can no longer block the restore (https://github.com/ansible-collections/community.postgresql/pull/1036).

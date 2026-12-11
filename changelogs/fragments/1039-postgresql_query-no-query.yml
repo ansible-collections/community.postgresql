@@ -1,2 +1,0 @@
-bugfixes:
-  - postgresql_query - a missing ``query``, an empty list of queries, a ``query`` that was neither a string nor a list, and, with psycopg 3, a query without statements (only blanks or comments) no longer failed with a Python error such as ``'NoneType' object is not iterable``; the module reported a clear message instead and ``query`` became a documented required option (https://github.com/ansible-collections/community.postgresql/pull/1039).
