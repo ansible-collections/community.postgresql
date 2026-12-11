@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_sequence - no longer left ``minvalue``, ``maxvalue`` and ``start`` out of ``CREATE SEQUENCE`` when they were set to ``0``, so PostgreSQL used its defaults instead (https://github.com/ansible-collections/community.postgresql/pull/1071).

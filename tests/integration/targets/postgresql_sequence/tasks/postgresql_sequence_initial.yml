@@ -262,6 +262,65 @@
       - result.rowcount == 1
 
 ####################
+# Test: create sequences with minvalue, maxvalue and start set to 0
+- name: postgresql_sequence - create a sequence called foobar_zero, starting at 0
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_sequence:
+    db: "{{ db_name }}"
+    login_user: "{{ pg_user }}"
+    name: foobar_zero
+    minvalue: 0
+    start: 0
+  register: result
+
+# Checks
+- name: postgresql_sequence - check with assert the output
+  assert:
+    that:
+      - result is changed
+      - result.minvalue == '0'
+      - result.start == '0'
+      - result.queries == ["CREATE SEQUENCE \"public\".\"foobar_zero\" MINVALUE 0 START WITH 0"]
+
+- name: postgresql_sequence - create a descending sequence called foobar_zero_desc, starting at 0
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_sequence:
+    db: "{{ db_name }}"
+    login_user: "{{ pg_user }}"
+    name: foobar_zero_desc
+    increment: -1
+    maxvalue: 0
+    start: 0
+  register: result
+
+# Checks
+- name: postgresql_sequence - check with assert the output
+  assert:
+    that:
+      - result is changed
+      - result.maxvalue == '0'
+      - result.start == '0'
+      - result.queries == ["CREATE SEQUENCE \"public\".\"foobar_zero_desc\" INCREMENT BY -1 MAXVALUE 0 START WITH 0"]
+
+# Real SQL check
+- name: postgresql_sequence - check that both sequences start at 0
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_query:
+    db: "{{ db_name }}"
+    login_user: "{{ pg_user }}"
+    query: "SELECT nextval('foobar_zero') AS asc_value, nextval('foobar_zero_desc') AS desc_value"
+  register: result
+
+- name: postgresql_sequence - check with assert the output
+  assert:
+    that:
+      - result.query_result[0].asc_value == 0
+      - result.query_result[0].desc_value == 0
+
+####################
 # Test: rename a sequence in checkmode
 - name: postgresql_sequence - rename an existing sequence named foobar_desc to foobar_with_options
   become_user: "{{ pg_user }}"

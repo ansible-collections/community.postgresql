@@ -412,13 +412,13 @@ class Sequence(object):
         if self.module.params.get('increment'):
             query.append('INCREMENT BY %s' % self.module.params['increment'])
 
-        if self.module.params.get('minvalue'):
+        if self.module.params.get('minvalue') is not None:
             query.append('MINVALUE %s' % self.module.params['minvalue'])
 
-        if self.module.params.get('maxvalue'):
+        if self.module.params.get('maxvalue') is not None:
             query.append('MAXVALUE %s' % self.module.params['maxvalue'])
 
-        if self.module.params.get('start'):
+        if self.module.params.get('start') is not None:
             query.append('START WITH %s' % self.module.params['start'])
 
         if self.module.params.get('cache'):
