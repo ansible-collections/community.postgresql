@@ -149,7 +149,7 @@ options:
   state:
     description:
     - Membership state.
-    - I(state=present) implies the I(groups)must be granted to I(target_roles).
+    - I(state=present) implies the I(groups) must be granted to I(target_roles).
     - I(state=absent) implies the I(groups) must be revoked from I(target_roles).
     - I(state=exact) leaves the target roles members of the named groups and of no
       other group, revoking every other membership they hold. Roles not named in
@@ -301,6 +301,7 @@ EXAMPLES = r'''
     - alice
     - bob
     memberships: []
+    granted_by_any: true
     state: exact
 
 - name: Grant read_write to alice with SET and INHERIT but without ADMIN (PostgreSQL 16+)
