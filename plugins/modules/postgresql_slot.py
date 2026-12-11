@@ -74,8 +74,7 @@ options:
     version_added: '0.2.0'
 
 notes:
-- Physical replication slots were introduced to PostgreSQL with version 9.4,
-  while logical replication slots were added beginning with version 10.0.
+- Physical and logical replication slots were introduced to PostgreSQL with version 9.4.
 
 attributes:
   check_mode:
@@ -118,7 +117,7 @@ EXAMPLES = r'''
 
 - name: Create logical_one logical slot to the database acme if doesn't exist
   community.postgresql.postgresql_slot:
-    name: logical_slot_one
+    name: logical_one
     slot_type: logical
     state: present
     output_plugin: custom_decoder_one
@@ -143,8 +142,9 @@ name:
 queries:
   description: List of executed queries.
   returned: success
-  type: str
-  sample: [ "SELECT pg_create_physical_replication_slot('physical_one', False, False)" ]
+  type: list
+  elements: str
+  sample: [ "SELECT pg_create_physical_replication_slot('physical_one', false)" ]
 '''
 
 from ansible.module_utils.basic import AnsibleModule
