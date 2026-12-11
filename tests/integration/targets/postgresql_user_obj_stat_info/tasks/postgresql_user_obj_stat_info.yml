@@ -181,6 +181,29 @@
         - result is failed
         - result.msg is search('is potentially dangerous')
     
+  # 5. Names that need quoting
+  - name: Create a table and an index with names that need quoting
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: '{{ item }}'
+    loop:
+    - 'CREATE TABLE "MixedCase" (id int)'
+    - 'CREATE INDEX "MixedCase idx" ON "MixedCase" (id)'
+
+  - name: Collect stats of tables and indexes with names that need quoting
+    <<: *task_parameters
+    postgresql_user_obj_stat_info:
+      <<: *pg_parameters
+      filter: tables, indexes
+
+  - assert:
+      that:
+      - result is not changed
+      - result.tables.public.MixedCase.size == 0
+      - result.tables.public.MixedCase.total_size > 0
+      - result.indexes.public['MixedCase idx'].size > 0
+
   ##########
   # Clean up
   ##########
@@ -201,6 +224,12 @@
     loop:
     - 'acme1'
     - 'acme2'
+
+  - name: Drop the table with a name that needs quoting
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: 'DROP TABLE "MixedCase"'
 
   - name: Drop test functions
     <<: *task_parameters
