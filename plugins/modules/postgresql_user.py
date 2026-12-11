@@ -14,8 +14,7 @@ module: postgresql_user
 short_description: Create, alter, or remove a user (role) from a PostgreSQL server instance
 description:
 - Creates, alters, or removes a user (role) from a PostgreSQL server instance
-  ("cluster" in PostgreSQL terminology) and, optionally,
-  grants the user access to an existing database or tables.
+  ("cluster" in PostgreSQL terminology).
 - A user is a role with login privilege.
 - You cannot remove a user while it still has any privileges granted to it in any database.
 - Set O(fail_on_user) to V(false) to make the module ignore failures when trying to remove a user.
@@ -45,7 +44,7 @@ options:
     type: str
   login_db:
     description:
-    - Name of database to connect to and where user's permissions are granted.
+    - Name of database to connect to.
     - The O(db) alias is deprecated and will be removed in version 5.0.0.
     type: str
     default: ''
@@ -108,20 +107,6 @@ options:
     description:
     - Specifies the user (role) connection limit.
     type: int
-  ssl_mode:
-    description:
-      - Determines how an SSL session is negotiated with the server.
-      - See U(https://www.postgresql.org/docs/current/static/libpq-ssl.html) for more information on the modes.
-      - Default of V(prefer) matches libpq default.
-    type: str
-    default: prefer
-    choices: [ allow, disable, prefer, require, verify-ca, verify-full ]
-  ca_cert:
-    description:
-      - Specifies the name of a file containing SSL certificate authority (CA) certificate(s).
-      - If the file exists, verifies that the server's certificate is signed by one of these authorities.
-    type: str
-    aliases: [ ssl_rootcert ]
   comment:
     description:
     - Adds a comment on the user (equivalent to the C(COMMENT ON ROLE) statement).
@@ -176,8 +161,6 @@ options:
 notes:
 - The module creates a user (role) with login privilege by default.
   Use V(NOLOGIN) O(role_attr_flags) to change this behaviour.
-- If you specify V(PUBLIC) as the user (role), then the privilege changes apply to all users (roles).
-  You may not specify password or role_attr_flags when the V(PUBLIC) user is specified.
 - SCRAM-SHA-256-hashed passwords (SASL Authentication) require PostgreSQL version 10 or newer.
   On the previous versions the whole hashed string is used as a password.
 - 'Working with SCRAM-SHA-256-hashed passwords, be sure you use the C(environment): variable
@@ -303,7 +286,7 @@ queries:
   description: List of executed queries.
   returned: success
   type: list
-  sample: ['CREATE USER "alice"', 'GRANT CONNECT ON DATABASE "acme" TO "alice"']
+  sample: ['CREATE USER "alice" WITH ENCRYPTED PASSWORD %(password)s CREATEDB', 'ALTER ROLE "alice" SET "work_mem" TO ''16MB'';']
 '''
 
 import hmac
