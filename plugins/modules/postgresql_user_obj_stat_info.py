@@ -109,8 +109,10 @@ functions:
 '''
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.community.postgresql.plugins.module_utils.database import \
-    check_input
+from ansible_collections.community.postgresql.plugins.module_utils.database import (
+    check_input,
+    pg_quote_name,
+)
 from ansible_collections.community.postgresql.plugins.module_utils.postgres import (
     connect_to_db,
     ensure_required_libs,
@@ -262,7 +264,9 @@ class PgUserObjStatInfo():
                 if self.schema:
                     schemaname = self.schema
 
-                relname = '%s.%s' % (schemaname, elem[name_key])
+                # The size functions read the name as an SQL identifier, which
+                # folds unquoted names to lower case.
+                relname = '%s.%s' % (pg_quote_name(schemaname), pg_quote_name(elem[name_key]))
 
                 result = exec_sql(self, "SELECT pg_relation_size (%s)",
                                   query_params=(relname,),
