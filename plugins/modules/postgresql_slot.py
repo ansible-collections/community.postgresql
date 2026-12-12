@@ -74,8 +74,7 @@ options:
     version_added: '0.2.0'
 
 notes:
-- Physical replication slots were introduced to PostgreSQL with version 9.4,
-  while logical replication slots were added beginning with version 10.0.
+- Physical and logical replication slots were introduced to PostgreSQL with version 9.4.
 
 attributes:
   check_mode:
@@ -118,7 +117,7 @@ EXAMPLES = r'''
 
 - name: Create logical_one logical slot to the database acme if doesn't exist
   community.postgresql.postgresql_slot:
-    name: logical_slot_one
+    name: logical_one
     slot_type: logical
     state: present
     output_plugin: custom_decoder_one
@@ -143,8 +142,9 @@ name:
 queries:
   description: List of executed queries.
   returned: success
-  type: str
-  sample: [ "SELECT pg_create_physical_replication_slot('physical_one', False, False)" ]
+  type: list
+  elements: str
+  sample: [ "SELECT pg_catalog.pg_create_physical_replication_slot('physical_one', false)" ]
 '''
 
 from ansible.module_utils.basic import AnsibleModule
@@ -191,17 +191,17 @@ class PgSlot(object):
         if kind == 'physical':
             # Check server version (immediately_reserved needs 9.6+):
             if get_server_version(self.cursor.connection) < 90600:
-                query = "SELECT pg_create_physical_replication_slot(%(name)s)"
+                query = "SELECT pg_catalog.pg_create_physical_replication_slot(%(name)s)"
 
             else:
-                query = "SELECT pg_create_physical_replication_slot(%(name)s, %(i_reserve)s)"
+                query = "SELECT pg_catalog.pg_create_physical_replication_slot(%(name)s, %(i_reserve)s)"
 
             self.changed = exec_sql(self, query,
                                     query_params={'name': self.name, 'i_reserve': immediately_reserve},
                                     return_bool=True)
 
         elif kind == 'logical':
-            query = "SELECT pg_create_logical_replication_slot(%(name)s, %(o_plugin)s)"
+            query = "SELECT pg_catalog.pg_create_logical_replication_slot(%(name)s, %(o_plugin)s)"
             self.changed = exec_sql(self, query,
                                     query_params={'name': self.name, 'o_plugin': output_plugin}, return_bool=True)
 
@@ -209,11 +209,11 @@ class PgSlot(object):
         if not self.exists:
             return False
 
-        query = "SELECT pg_drop_replication_slot(%(name)s)"
+        query = "SELECT pg_catalog.pg_drop_replication_slot(%(name)s)"
         self.changed = exec_sql(self, query, query_params={'name': self.name}, return_bool=True)
 
     def __slot_exists(self):
-        query = "SELECT slot_type FROM pg_replication_slots WHERE slot_name = %(name)s"
+        query = "SELECT slot_type FROM pg_catalog.pg_replication_slots WHERE slot_name = %(name)s"
         res = exec_sql(self, query, query_params={'name': self.name}, add_to_executed=False)
         if res:
             self.exists = True

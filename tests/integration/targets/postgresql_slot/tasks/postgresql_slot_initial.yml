@@ -84,13 +84,13 @@
 - assert:
     that:
     - result is changed
-    - result.queries == ["SELECT pg_create_physical_replication_slot('slot0', false)"]
+    - result.queries == ["SELECT pg_catalog.pg_create_physical_replication_slot('slot0', false)"]
   when: postgres_version_resp.stdout is version('9.6', '>=')
 
 - assert:
     that:
     - result is changed
-    - result.queries == ["SELECT pg_create_physical_replication_slot('slot0')"]
+    - result.queries == ["SELECT pg_catalog.pg_create_physical_replication_slot('slot0')"]
   when: postgres_version_resp.stdout is version('9.6', '<')
 
 # Check, rowcount must be 1
@@ -188,7 +188,7 @@
 - assert:
     that:
     - result is changed
-    - result.queries == ["SELECT pg_create_physical_replication_slot('slot1', true)"]
+    - result.queries == ["SELECT pg_catalog.pg_create_physical_replication_slot('slot1', true)"]
   when: postgres_version_resp.stdout is version('9.6', '>=')
 
 # Check, rowcount must be 1
@@ -270,7 +270,7 @@
 - assert:
     that:
     - result is changed
-    - result.queries == ["SELECT pg_create_logical_replication_slot('slot2', 'test_decoding')"]
+    - result.queries == ["SELECT pg_catalog.pg_create_logical_replication_slot('slot2', 'test_decoding')"]
   when: postgres_version_resp.stdout is version('10', '>=') and ansible_distribution == 'Ubuntu'
 
 # Check, rowcount must be 1
@@ -380,7 +380,7 @@
 - assert:
     that:
     - result is changed
-    - result.queries == ["SELECT pg_create_logical_replication_slot('slot3', 'test_decoding')"]
+    - result.queries == ["SELECT pg_catalog.pg_create_logical_replication_slot('slot3', 'test_decoding')"]
   when: postgres_version_resp.stdout is version('10', '>=') and ansible_distribution == 'Ubuntu'
 
 # Check, rowcount must be 1
@@ -455,7 +455,7 @@
 - assert:
     that:
     - result is changed
-    - result.queries == ["SELECT pg_drop_replication_slot('slot2')"]
+    - result.queries == ["SELECT pg_catalog.pg_drop_replication_slot('slot2')"]
   when: postgres_version_resp.stdout is version('10', '>=') and ansible_distribution == 'Ubuntu'
 
 # Check, rowcount must be 0
@@ -600,7 +600,7 @@
 - assert:
     that:
     - result is changed
-    - result.queries == ["SELECT pg_drop_replication_slot('slot1')"]
+    - result.queries == ["SELECT pg_catalog.pg_drop_replication_slot('slot1')"]
   when: postgres_version_resp.stdout is version('9.6', '>=')
 
 # Check, rowcount must be 0
