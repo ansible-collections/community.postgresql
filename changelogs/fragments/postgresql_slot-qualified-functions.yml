@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_slot - called the replication slot functions and the ``pg_replication_slots`` view with the ``pg_catalog`` schema, so a function with the same name and ``text`` arguments in another schema of the search path, for example ``public.pg_drop_replication_slot(text)``, was no longer called instead of the system one. The ``queries`` return value shows the qualified names (https://github.com/ansible-collections/community.postgresql/pull/XXX).

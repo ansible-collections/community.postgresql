@@ -7,3 +7,7 @@
 # Physical replication slots are available since PostgreSQL 9.4
 - import_tasks: postgresql_slot_initial.yml
   when: postgres_version_resp.stdout is version('9.4', '>=')
+
+# Replication slot functions called with the pg_catalog schema
+- import_tasks: postgresql_slot_qualified_functions.yml
+  when: postgres_version_resp.stdout is version('10', '>=')
