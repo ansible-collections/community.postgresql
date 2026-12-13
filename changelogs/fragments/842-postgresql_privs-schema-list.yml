@@ -1,0 +1,3 @@
+minor_changes:
+  - postgresql_privs - the ``schema`` argument now accepts a list of schemas, and the privileges are set in each of them
+    (https://github.com/ansible-collections/community.postgresql/issues/842).
