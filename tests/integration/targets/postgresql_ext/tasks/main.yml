@@ -19,6 +19,8 @@
 - import_tasks: postgresql_ext_initial.yml
   when:
   - postgres_version_resp.stdout is version('9.1', '>=')
+  # Empty where no PostGIS package exists for the installed server.
+  - postgis | length > 0
   - ansible_distribution == 'Fedora'
 
 # Comment of an extension that the module creates, in check mode too.

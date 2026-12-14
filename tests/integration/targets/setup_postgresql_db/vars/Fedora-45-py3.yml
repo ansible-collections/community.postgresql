@@ -1,0 +1,13 @@
+# Fedora 45 ships PostgreSQL 18 as the default version and PostgreSQL 19 as
+# the postgresql19 alternative. Both use the same paths, service name and
+# postgresql-setup, and cannot be installed together.
+postgresql_packages:
+  - "postgresql19-server"
+  - "postgresql19-contrib"
+  - "python3-psycopg2"
+  - "bzip2"
+  - "xz"
+
+# The postgis package of Fedora 45 is built for PostgreSQL 18 only and
+# conflicts with postgresql19-server.
+postgis: ""
