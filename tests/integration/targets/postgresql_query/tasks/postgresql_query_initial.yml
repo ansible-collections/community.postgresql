@@ -732,6 +732,99 @@
       - result is failed
       - result.msg is search('is potentially dangerous')
 
+  ##############################################
+  # Clear errors when there is no query to run
+  - name: Run the module without query, must fail
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+    register: result
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+      - "result.msg == 'missing required arguments: query'"
+
+  - name: Pass an empty list of queries, must fail
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: []
+    register: result
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+      - result.msg == 'query argument must contain at least one query'
+
+  - name: Pass a query that is neither a string nor a list, must fail
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: 0
+    register: result
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+      - result.msg == 'query argument must be of type string or list'
+
+  - name: Pass queries without statements, must fail
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: '{{ item }}'
+    register: result
+    ignore_errors: true
+    loop:
+    - ''
+    - '  '
+    - '-- only a comment'
+    - '/* only a comment */ ;'
+
+  - assert:
+      that:
+      - item is failed
+      - item.msg is search("can't execute an empty query")
+    loop: '{{ result.results }}'
+    loop_control:
+      label: '{{ item.item }}'
+
+  - name: Run a query after one without statements, nothing must be committed
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query:
+      - CREATE TABLE query_empty_test (id int)
+      - '-- only a comment'
+    register: result
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+      - result.msg is search("can't execute an empty query")
+
+  - name: Check that the table of the failed task does not exist
+    become_user: '{{ pg_user }}'
+    become: true
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT 1 FROM pg_class WHERE relname = 'query_empty_test'
+    register: result
+
+  - assert:
+      that:
+      - result.rowcount == 0
+
   - name: postgresql_query - clean up
     become_user: '{{ pg_user }}'
     become: true
