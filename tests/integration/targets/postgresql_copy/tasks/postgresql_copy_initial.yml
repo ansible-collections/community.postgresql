@@ -260,6 +260,34 @@
       that:
       - result.rowcount == 3
 
+  # A single quote in the program, or in a quoted option, must not end the string literal
+  - name: postgresql_copy - copy from a program with single quotes, CSV quoted with single quotes
+    <<: *task_parameters
+    postgresql_copy:
+      <<: *pg_parameters
+      dst: '{{ test_table }}'
+      copy_from: "echo \"2,'second, quoted'\""
+      program: true
+      columns: id, name
+      options:
+        format: csv
+        quote: "'"
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["COPY \"{{ test_table }}\" (id, name) FROM PROGRAM 'echo \"2,''second, quoted''\"' (format csv, quote '''')"]
+
+  - name: postgresql_copy - check the row copied from the program with single quotes
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT * FROM {{ test_table }} WHERE id = 2 AND name = 'second, quoted'"
+
+  - assert:
+      that:
+      - result.rowcount == 1
+
   # clean up
   - name: postgresql_copy - remove test table
     <<: *task_parameters
