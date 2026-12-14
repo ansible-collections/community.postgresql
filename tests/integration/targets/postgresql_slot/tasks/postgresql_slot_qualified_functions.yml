@@ -1,0 +1,126 @@
+---
+# The module calls the replication slot functions with the pg_catalog schema.
+# A function with the same name and text arguments in a schema of search_path
+# would otherwise be chosen instead of the pg_catalog one, which takes name arguments.
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: "{{ pg_user }}"
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: "{{ pg_user }}"
+      login_db: postgres
+    # Functions that fail if called instead of the pg_catalog ones
+    public_functions:
+    - pg_create_physical_replication_slot(slot_name text, immediately_reserve boolean)
+    - pg_create_logical_replication_slot(slot_name text, plugin text)
+    - pg_drop_replication_slot(slot_name text)
+
+  block:
+  - name: Create functions with the names of the replication slot functions in the public schema
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        CREATE FUNCTION public.{{ item }} RETURNS void LANGUAGE plpgsql
+        AS $$BEGIN RAISE EXCEPTION 'public function called'; END$$
+    loop: '{{ public_functions }}'
+
+  - name: Create a physical slot
+    <<: *task_parameters
+    postgresql_slot:
+      <<: *pg_parameters
+      name: qualified_physical
+      immediately_reserve: true
+
+  - name: Check the result
+    assert:
+      that:
+      - result is changed
+      - result.queries == ["SELECT pg_catalog.pg_create_physical_replication_slot('qualified_physical', true)"]
+
+  - name: Create a logical slot
+    <<: *task_parameters
+    postgresql_slot:
+      <<: *pg_parameters
+      name: qualified_logical
+      slot_type: logical
+      output_plugin: pgoutput
+
+  - name: Check the result
+    assert:
+      that:
+      - result is changed
+      - result.queries == ["SELECT pg_catalog.pg_create_logical_replication_slot('qualified_logical', 'pgoutput')"]
+
+  - name: Read the slots
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT slot_name, slot_type FROM pg_catalog.pg_replication_slots
+        WHERE slot_name LIKE 'qualified_%' ORDER BY slot_name
+
+  - name: Check the slots
+    assert:
+      that:
+      - result.query_result | map(attribute='slot_name') | list == ['qualified_logical', 'qualified_physical']
+      - result.query_result | map(attribute='slot_type') | list == ['logical', 'physical']
+
+  - name: Create the physical slot again
+    <<: *task_parameters
+    postgresql_slot:
+      <<: *pg_parameters
+      name: qualified_physical
+      immediately_reserve: true
+
+  - name: Check idempotence
+    assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
+  - name: Drop the slots
+    <<: *task_parameters
+    postgresql_slot:
+      <<: *pg_parameters
+      name: '{{ item }}'
+      state: absent
+    loop:
+    - qualified_physical
+    - qualified_logical
+
+  - name: Check the results
+    assert:
+      that:
+      - item is changed
+      - item.queries == ["SELECT pg_catalog.pg_drop_replication_slot('" ~ item.item ~ "')"]
+    loop: '{{ result.results }}'
+
+  - name: Read the slots
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT slot_name FROM pg_catalog.pg_replication_slots WHERE slot_name LIKE 'qualified_%'"
+
+  - name: Check that the slots are gone
+    assert:
+      that:
+      - result.rowcount == 0
+
+  always:
+  - name: Drop the slots left by a failed run
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT pg_catalog.pg_drop_replication_slot(slot_name)
+        FROM pg_catalog.pg_replication_slots WHERE slot_name LIKE 'qualified_%'
+
+  - name: Drop the functions in the public schema
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: 'DROP FUNCTION IF EXISTS public.{{ item }}'
+    loop: '{{ public_functions }}'
