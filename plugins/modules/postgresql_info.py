@@ -223,14 +223,21 @@ class PgDbConn(object):
         self.db_conn = None
         self.cursor = None
 
-    def connect(self, fail_on_conn=True):
+    def connect(self, fail_on_conn=True, dbname=None):
         """Connect to a PostgreSQL database and return a cursor object.
 
         Note: connection parameters are passed by self.module object.
+
+        Kwargs:
+            fail_on_conn (bool) -- fail if the connection fails (default True);
+                otherwise warn and return None.
+            dbname (str) -- database to connect to; it takes precedence over the
+                module parameters, connect_params included (default None).
         """
         # Ensure psycopg libraries are available before connecting to DB:
         ensure_required_libs(self.module)
-        conn_params = get_conn_params(self.module, self.module.params, warn_db_default=False)
+        conn_params = get_conn_params(self.module, self.module.params,
+                                      warn_db_default=False, dbname=dbname)
         self.db_conn, dummy = connect_to_db(self.module, conn_params, fail_on_conn=fail_on_conn)
         if self.db_conn is None:
             # only happens if fail_on_conn is False and there actually was an issue connecting to the DB
@@ -246,11 +253,7 @@ class PgDbConn(object):
         if self.db_conn is not None:
             self.db_conn.close()
 
-        # the lines below seem redundant but they are actually needed for connect to work as expected
-        self.module.params['db'] = dbname
-        self.module.params['database'] = dbname
-        self.module.params['login_db'] = dbname
-        return self.connect(fail_on_conn=False)
+        return self.connect(fail_on_conn=False, dbname=dbname)
 
 
 class PgClusterInfo(object):

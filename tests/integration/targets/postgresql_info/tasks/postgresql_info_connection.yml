@@ -1,0 +1,69 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# Tests that the information of each database comes from that database when
+# connect_params names a database. Uses db1 and db2 and their schemas, created
+# on the replica by postgresql_info_initial.yml.
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_port: '{{ replica_port }}'
+
+  block:
+
+  - name: postgresql_info - schemas of db1 and db2
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_db: '{{ item }}'
+      query: "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname LIKE 'db_\\_schema_'"
+    register: schemas
+    loop:
+    - db1
+    - db2
+
+  - name: postgresql_info - check that each database has its own schemas
+    assert:
+      that:
+      - schemas.results[0].query_result | map(attribute='nspname') | sort == ['db1_schema1', 'db1_schema2']
+      - schemas.results[1].query_result | map(attribute='nspname') | sort == ['db2_schema1', 'db2_schema2']
+
+  - name: postgresql_info - collect databases with a database in connect_params
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: databases
+      connect_params:
+        dbname: '{{ db_default }}'
+        connect_timeout: 30
+
+  - name: postgresql_info - check that each database is read from its own connection
+    assert:
+      that:
+      - result is not changed
+      - result.databases.db1.namespaces.db1_schema1 is defined
+      - result.databases.db1.namespaces.db2_schema1 is not defined
+      - result.databases.db2.namespaces.db2_schema1 is defined
+      - result.databases.db2.namespaces.db1_schema1 is not defined
+      - result.databases[db_default].namespaces.db1_schema1 is not defined
+
+  - name: postgresql_info - collect databases with a database in connect_params in check mode
+    <<: *task_parameters
+    postgresql_info:
+      <<: *pg_parameters
+      filter: databases
+      connect_params:
+        dbname: '{{ db_default }}'
+    check_mode: true
+
+  - name: postgresql_info - check the result in check mode
+    assert:
+      that:
+      - result is not changed
+      - result.databases.db1.namespaces.db1_schema1 is defined
+      - result.databases.db2.namespaces.db2_schema1 is defined
+      - result.databases.db2.namespaces.db1_schema1 is not defined
