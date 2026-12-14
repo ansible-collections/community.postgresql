@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_copy - quoted ``copy_from``, ``copy_to`` and the values of the ``delimiter``, ``null``, ``quote``, ``escape`` and ``encoding`` options with the database driver, so a single quote in them, as in a program such as ``grep -v '^#' data.csv`` or ``quote`` set to ``'`` for CSV, no longer ended the string literal early and failed with a syntax error. A playbook that doubled these single quotes itself now gets them doubled twice and must pass the value as it is (https://github.com/ansible-collections/community.postgresql/pull/1056).
