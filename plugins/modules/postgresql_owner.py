@@ -43,14 +43,15 @@ options:
     - type
   reassign_owned_by:
     description:
-    - Caution - the ownership of all the objects within the specified I(db),
-      owned by this role(s) will be reassigned to I(new_owner).
+    - Caution - the ownership of all the objects within the I(login_db) database
+      owned by these roles, and of the databases and tablespaces they own,
+      will be reassigned to I(new_owner).
     - REASSIGN OWNED is often used to prepare for the removal of one or more roles.
     - REASSIGN OWNED does not affect objects within other databases.
     - Execute this command in each database that contains objects owned by a role that is to be removed.
     - If role(s) exists, always returns changed True.
     - Cannot reassign ownership of objects that are required by the database system.
-    - Mutually exclusive with C(obj_type).
+    - Mutually exclusive with I(obj_name) and I(obj_type).
     type: list
     elements: str
   fail_on_role:
@@ -85,7 +86,7 @@ notes:
   I(obj_name) is considered the only object of same type with this name.
 - Despite Function Overloading is not supported, when I(obj_type=aggregate) I(obj_name) must contain also aggregate
   signature because it is required by SQL syntax.
-- I(new_owner) must be a superuser if I(obj_type) is C(event_type) or C(foreign_data_wrapper).
+- I(new_owner) must be a superuser if I(obj_type) is C(event_trigger) or C(foreign_data_wrapper).
 - To manage subscriptions ownership use C(community.postgresql.postgresql_subscription) module.
 
 seealso:
@@ -116,7 +117,7 @@ extends_documentation_fragment:
 
 EXAMPLES = r'''
 # Set owner as alice for function myfunc in database bar by ansible ad-hoc command:
-# ansible -m postgresql_owner -a "db=bar new_owner=alice obj_name=myfunc obj_type=function"
+# ansible -m postgresql_owner -a "login_db=bar new_owner=alice obj_name=myfunc obj_type=function"
 
 - name: The same as above by playbook
   community.postgresql.postgresql_owner:
@@ -165,7 +166,8 @@ RETURN = r'''
 queries:
   description: List of executed queries.
   returned: success
-  type: str
+  type: list
+  elements: str
   sample: [ 'REASSIGN OWNED BY "bob" TO "alice"' ]
 '''
 
