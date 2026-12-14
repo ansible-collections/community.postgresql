@@ -309,6 +309,37 @@
       that:
       - result is failed
 
+  ##################################################################
+  # search_path with a schema name that needs quoting in SQL
+  - name: Create a schema whose name contains a hyphen
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query:
+      - DROP SCHEMA IF EXISTS "script-sp" CASCADE
+      - CREATE SCHEMA "script-sp"
+      - CREATE TABLE "script-sp".test1 (id int)
+
+  - name: Run a script with the schema in search_path
+    <<: *task_parameters
+    postgresql_script:
+      <<: *pg_parameters
+      path: ~{{ pg_user }}/test8.sql
+      search_path:
+      - script-sp
+      - $user
+
+  - assert:
+      that:
+      - result is changed
+      - result.rowcount == 0
+
+  - name: Drop the schema
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: DROP SCHEMA "script-sp" CASCADE
+
   #############################################################################
   # Issue https://github.com/ansible-collections/community.postgresql/issues/45
   - name: Create table containing a decimal value
