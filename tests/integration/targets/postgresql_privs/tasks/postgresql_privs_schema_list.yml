@@ -235,6 +235,53 @@
       - result is changed
       - acl.query_result | map(attribute='nspname') | list == ['privs_list_a', 'privs_list_b']
 
+  # An empty schema, as a templated default gives it, still means public
+  - name: Create a table in public
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: CREATE TABLE public.privs_list_pub (id int)
+
+  - name: Grant SELECT with an empty schema
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: privs_list_pub
+      schema: "{{ privs_list_no_schema | default('') }}"
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - name: Check that the table in public got the privilege
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT has_table_privilege('{{ db_user2 }}',
+        'public.privs_list_pub', 'SELECT') AS granted
+    register: acl
+
+  - assert:
+      that:
+      - result is changed
+      - acl.query_result[0].granted
+
+  - name: An empty schema is still accepted for a type without schemas
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: database
+      privs: CONNECT
+      objs: "{{ db_name }}"
+      schema: ''
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - assert:
+      that:
+      - result is succeeded
+
   always:
   - name: Remove the default privileges
     <<: *task_parameters
@@ -255,4 +302,11 @@
     postgresql_query:
       <<: *pg_parameters
       query: DROP SCHEMA IF EXISTS privs_list_a, privs_list_b, privs_list_c CASCADE
+    ignore_errors: true
+
+  - name: Drop the test table in public
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: DROP TABLE IF EXISTS public.privs_list_pub
     ignore_errors: true

@@ -1038,6 +1038,10 @@ def main():
 
     # param "schema": default, allowed depends on param "type".
     # It is normalized to a list of schemas; None stands for "no schema".
+    # Empty items are dropped first: an empty string (for example from
+    # "{{ my_schema | default('') }}") becomes [''] as a list, and must
+    # still mean "not given", as it did before lists were accepted.
+    p.schema = [s for s in (p.schema or []) if s]
     if p.type in ['table', 'sequence', 'function', 'procedure', 'type', 'default_privs']:
         if p.schema and 'not-specified' in p.schema and len(p.schema) > 1:
             module.fail_json(msg='Argument "schema": "not-specified" cannot be '
