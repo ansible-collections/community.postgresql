@@ -53,3 +53,6 @@
 
 # Names containing a double quote must be quoted as identifiers:
 - import_tasks: postgresql_db_quoted_names.yml
+
+# Restore warns when the dump comes from another pg_dump major version (issue #866):
+- import_tasks: postgresql_db_restore_version_check.yml

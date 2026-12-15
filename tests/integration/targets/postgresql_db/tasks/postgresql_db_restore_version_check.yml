@@ -1,0 +1,147 @@
+---
+# Restore warns when the dump was made by a pg_dump of another
+# major version than the target server (issue #866)
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: "{{ pg_user }}"
+      become: true
+    pg_parameters: &pg_parameters
+      login_user: "{{ pg_user }}"
+    test_db: restore_version_check
+    dump_header: |
+      --
+      -- PostgreSQL database dump
+      --
+
+      -- Dumped from database version {{ dumped_version }}
+      -- Dumped by pg_dump version {{ dumped_version }}
+
+      SELECT 1;
+
+  block:
+  - name: Create the database to restore into
+    <<: *task_parameters
+    postgresql_db:
+      <<: *pg_parameters
+      name: "{{ test_db }}"
+
+  - name: Write a plain dump made by an older pg_dump
+    copy:
+      dest: "{{ tmp_dir }}/version_check_old.sql"
+      content: "{{ dump_header }}"
+      mode: '0644'
+    vars:
+      dumped_version: '8.4.22'
+
+  - name: Write a plain dump made by a newer pg_dump
+    copy:
+      dest: "{{ tmp_dir }}/version_check_new.sql"
+      content: "{{ dump_header }}"
+      mode: '0644'
+    vars:
+      dumped_version: '99.0'
+
+  - name: Restore the dump made by an older pg_dump
+    <<: *task_parameters
+    postgresql_db:
+      <<: *pg_parameters
+      name: "{{ test_db }}"
+      state: restore
+      target: "{{ tmp_dir }}/version_check_old.sql"
+    register: result
+
+  - assert:
+      that:
+        - result is changed
+        - result.rc == 0
+        - result.warnings | select('search', 'made by pg_dump 8.4.22, which is older than the target server') | list | length == 1
+
+  - name: Restore the dump made by a newer pg_dump
+    <<: *task_parameters
+    postgresql_db:
+      <<: *pg_parameters
+      name: "{{ test_db }}"
+      state: restore
+      target: "{{ tmp_dir }}/version_check_new.sql"
+    register: result
+
+  - assert:
+      that:
+        - result is changed
+        - result.rc == 0
+        - result.warnings | select('search', 'made by pg_dump 99.0, which is newer than the target server') | list | length == 1
+
+  - name: Restore the dump made by a newer pg_dump in check mode
+    <<: *task_parameters
+    postgresql_db:
+      <<: *pg_parameters
+      name: "{{ test_db }}"
+      state: restore
+      target: "{{ tmp_dir }}/version_check_new.sql"
+    register: result
+    check_mode: true
+
+  - assert:
+      that:
+        - result is not changed
+        - result.warnings | select('search', 'made by pg_dump 99.0, which is newer than the target server') | list | length == 1
+
+  - name: Dump the database with the local pg_dump
+    <<: *task_parameters
+    postgresql_db:
+      <<: *pg_parameters
+      name: "{{ test_db }}"
+      state: dump
+      target: "{{ tmp_dir }}/version_check_{{ item }}"
+    loop:
+    - same.sql
+    - same.sql.gz
+    - same.pgc
+    - same.tar
+    - same.dir
+
+  - name: Restore dumps made by the same major version (no version warning)
+    <<: *task_parameters
+    postgresql_db:
+      <<: *pg_parameters
+      name: "{{ test_db }}"
+      state: restore
+      target: "{{ tmp_dir }}/version_check_{{ item }}"
+    loop:
+    - same.sql
+    - same.sql.gz
+    - same.pgc
+    - same.tar
+    - same.dir
+    register: result
+
+  - assert:
+      that:
+        - item is changed
+        - item.rc == 0
+        - item.warnings | default([]) | select('search', 'made by pg_dump') | list | length == 0
+    loop: "{{ result.results }}"
+    loop_control:
+      label: "{{ item.item }}"
+
+  always:
+  - name: Remove the test dumps
+    file:
+      path: "{{ tmp_dir }}/version_check_{{ item }}"
+      state: absent
+    loop:
+    - old.sql
+    - new.sql
+    - same.sql
+    - same.sql.gz
+    - same.pgc
+    - same.tar
+    - same.dir
+
+  - name: Drop the database
+    <<: *task_parameters
+    postgresql_db:
+      <<: *pg_parameters
+      name: "{{ test_db }}"
+      state: absent
