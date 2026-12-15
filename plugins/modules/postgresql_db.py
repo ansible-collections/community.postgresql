@@ -289,6 +289,7 @@ import re
 import subprocess
 import tempfile
 import traceback
+import zlib
 from shlex import quote as shlex_quote
 
 try:
@@ -698,6 +699,12 @@ PG_DUMP_VERSION_RE = re.compile(r'Dumped by pg_dump version:? +(\S+)')
 # How many lines of a plain dump to read when looking for its header.
 PLAIN_DUMP_HEADER_LINES = 30
 
+# Errors that reading a damaged dump can raise. zlib.error (gzip) and
+# lzma.LZMAError (xz) do not inherit OSError.
+DUMP_READ_ERRORS = (IOError, OSError, EOFError, ValueError, zlib.error)
+if HAS_LZMA:
+    DUMP_READ_ERRORS += (lzma.LZMAError,)
+
 
 def pg_major_version_from_num(version_num):
     """Return the major version of a server_version_num value as a tuple.
@@ -767,7 +774,7 @@ def get_dump_pg_dump_version(module, target):
                 match = PG_DUMP_VERSION_RE.search(to_native(line, errors='replace'))
                 if match:
                     return match.group(1)
-    except (IOError, OSError, EOFError, ValueError):
+    except DUMP_READ_ERRORS:
         # A file that cannot be read is reported by the restore itself.
         pass
     return None

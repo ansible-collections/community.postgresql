@@ -252,6 +252,34 @@ def test_get_dump_pg_dump_version_unreadable(mocker, tmp_path):
     assert postgresql_db.get_dump_pg_dump_version(module, str(target)) is None
 
 
+def _damage(data, start):
+    """Flip every byte of data from start on, leaving the format header."""
+    return data[:start] + bytes(bytearray(b ^ 0xFF for b in bytearray(data[start:])))
+
+
+@pytest.mark.parametrize("ext, module_name, error_module, error_class", [
+    (".sql.gz", "gzip", "zlib", "error"), (".sql.xz", "lzma", "lzma", "LZMAError")])
+def test_get_dump_pg_dump_version_damaged(mocker, tmp_path, ext, module_name, error_module, error_class):
+    compressor = pytest.importorskip(module_name)
+    data = compressor.compress(PLAIN_DUMP_HEADER)
+    # Keep the gzip header (10 bytes) or the xz stream header (12 bytes) and
+    # damage one compressed block, so the error comes from decompressing.
+    if module_name == "gzip":
+        data = _damage(data, 10)
+    else:
+        data = data[:20] + _damage(data[20:21], 0) + data[21:]
+    target = tmp_path / ("dump" + ext)
+    target.write_bytes(data)
+
+    # The damaged file raises an error that does not inherit OSError.
+    with pytest.raises(getattr(__import__(error_module), error_class)):
+        with compressor.open(str(target), "rb") as dump:
+            dump.readline(4096)
+
+    module = mocker.MagicMock()
+    assert postgresql_db.get_dump_pg_dump_version(module, str(target)) is None
+
+
 @pytest.mark.parametrize("ext", [".pgc", ".tar", ".dir"])
 def test_get_dump_pg_dump_version_archive(mocker, ext):
     module = mocker.MagicMock()
