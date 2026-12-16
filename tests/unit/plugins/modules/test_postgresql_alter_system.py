@@ -14,6 +14,7 @@ from ansible_collections.community.postgresql.plugins.modules.postgresql_alter_s
     check_problematic_params,
     convert_ret_vals,
     normalize_bool_val,
+    normalize_log_min_messages,
     param_is_guc_list_quote,
     PgParam,
     scan_guc_list,
@@ -617,6 +618,37 @@ def test_split_guc_list_fail(value, err_msg):
         split_guc_list(value)
 
 
+@pytest.mark.parametrize('value,expected', [
+    ('warning', 'warning'),
+    ('WARNING', 'WARNING'),
+    ('warning,checkpointer:debug1', 'warning, checkpointer:debug1'),
+    ('checkpointer:debug1,warning', 'warning, checkpointer:debug1'),
+    ('checkpointer:debug1, autovacuum:info,warning', 'warning, autovacuum:info, checkpointer:debug1'),
+    (' Checkpointer:DEBUG1 ,  WARNING ', 'WARNING, Checkpointer:DEBUG1'),
+    ('"warning", "checkpointer:debug1"', 'warning, checkpointer:debug1'),
+    ('backend:error,walsender:info,warning,autovacuum:debug3',
+     'warning, autovacuum:debug3, backend:error, walsender:info'),
+    # PostgreSQL rejects these values, so they are kept as they are
+    ('', ''),
+    ('warning,', 'warning,'),
+    ('warning,,checkpointer:debug1', 'warning,,checkpointer:debug1'),
+    ('warning, ""', 'warning, ""'),
+    ('"warning', '"warning'),
+    # A comma inside double quotes is part of an element
+    ('"warning, checkpointer:debug1"', '"warning, checkpointer:debug1"'),
+    ('warning, "autovacuum:info, checkpointer:debug1"', 'warning, "autovacuum:info, checkpointer:debug1"'),
+]
+)
+def test_normalize_log_min_messages(value, expected):
+    assert normalize_log_min_messages(value) == expected
+
+
+@pytest.mark.parametrize('param_name', ['log_min_messages', 'Log_Min_Messages'])
+def test_value_string_log_min_messages(m_ansible_module, param_name):
+    obj = ValueString(m_ansible_module, param_name, 'checkpointer:debug1,warning', None, 190000)
+    assert obj.normalized == 'warning, checkpointer:debug1'
+
+
 def test_value_string_fail(m_ansible_module):
     ValueString(m_ansible_module, 'search_path', '"a', None, 140000)
     assert m_ansible_module.err_msg.startswith('Cannot split the value of search_path into list elements: '
@@ -762,6 +794,26 @@ def test_pg_param_set_pending_restart_no_access(m_ansible_module, m_pg_cursor):
 
     assert param.init_value.normalized == ()
     assert param.set('pg_stat_statements') is True
+
+
+# PostgreSQL 19 and later show log_min_messages of type string as they store it
+@pytest.mark.parametrize('value,changed', [
+    ('checkpointer:debug1,warning', False),
+    ('warning, checkpointer:debug1', False),
+    ('warning,checkpointer:debug2', True),
+    ('WARNING,checkpointer:debug1', True),
+    ('"warning", "checkpointer:debug1"', False),
+    # PostgreSQL rejects a comma inside double quotes, so ALTER SYSTEM runs and reports the error
+    ('"warning, checkpointer:debug1"', True),
+])
+def test_pg_param_set_log_min_messages(m_ansible_module, m_pg_cursor, value, changed):
+    m_pg_cursor.fetchall.return_value[0]['setting'] = 'warning, checkpointer:debug1'
+    param = PgParam(m_ansible_module, m_pg_cursor, 'log_min_messages', 190000)
+    m_pg_cursor.reset_mock()
+
+    assert param.set(value) is changed
+    queries = ['ALTER SYSTEM SET "log_min_messages" = \'%s\'' % value, 'SELECT pg_reload_conf()'] if changed else []
+    assert postgresql_alter_system.executed_queries == queries
 
 
 @pytest.mark.parametrize('check_mode', [False, True])

@@ -36,6 +36,9 @@
   - name: Test values with quotes, backslashes and commas
     include_tasks: test_value_literals.yml
 
+  - name: Test log_min_messages lists
+    include_tasks: test_log_min_messages.yml
+
   - name: Test params waiting for a restart
     include_tasks: test_pending_restart.yml
 
