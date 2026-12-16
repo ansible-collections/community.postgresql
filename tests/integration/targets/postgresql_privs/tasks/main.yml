@@ -21,3 +21,7 @@
 # Tests involving foreign tables:
 - include_tasks: postgresql_privs_foreign_tables.yml
   when: postgres_version_resp.stdout is version('9.4', '>=')
+
+# Tests of state=exact:
+- include_tasks: postgresql_privs_exact.yml
+  when: postgres_version_resp.stdout is version('9.4', '>=')
