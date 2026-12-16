@@ -13,23 +13,6 @@
       login_db: postgres
 
   block:
-  - name: shared_preload_libraries with this value must fail
-    <<: *task_parameters
-    ignore_errors: true
-    postgresql_alter_system:
-      <<: *pg_parameters
-      param: shared_preload_libraries
-      value: ''
-
-  - name: Check the result
-    assert:
-      that:
-      - result is failed
-      - result.msg is search("is not supported by the module to avoid crashe")
-
-  # ALTER SYSTEM SET would store '""' for these list params: a library with
-  # an empty name that makes every new connection fail, or a socket directory
-  # with an empty name that makes PostgreSQL fail to start
   - name: Read the configuration before setting empty lists
     <<: *task_parameters
     postgresql_query:
@@ -37,132 +20,299 @@
       query: SELECT pg_read_file('postgresql.auto.conf') AS content
     register: original_config
 
-  - name: Set list params with an empty value, must fail
+  # PostgreSQL 19 and later accept NULL as an empty list
+  - name: Check whether NULL sets an empty list
     <<: *task_parameters
     ignore_errors: true
-    postgresql_alter_system:
-      <<: *pg_parameters
-      param: '{{ item }}'
-      value: ''
-    loop:
-    - session_preload_libraries
-    - local_preload_libraries
-    - unix_socket_directories
-
-  - name: Check the result
-    assert:
-      that:
-      - item is failed
-      - item is not changed
-      - item.msg is search("Due to a PostgreSQL bug in resetting " ~ item.item)
-    loop: '{{ result.results }}'
-
-  - name: Read the configuration after setting empty lists
-    <<: *task_parameters
     postgresql_query:
       <<: *pg_parameters
-      query: SELECT pg_read_file('postgresql.auto.conf') AS content
+      query: SET search_path TO NULL
+    register: empty_list_null
 
-  - name: Check the configuration has not changed
-    assert:
-      that:
-      - result.query_result == original_config.query_result
+  - name: Test empty lists set with NULL
+    when: empty_list_null is succeeded
+    block:
+    # The params get a non-empty value first, as some are empty by default.
+    # shared_preload_libraries is read only at server start, so the value in
+    # postgresql.auto.conf is not applied during the test.
+    - name: Set list params to a non-empty value
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item.key }}'
+        value: '{{ item.value }}'
+      loop: '{{ {"shared_preload_libraries": "pg_stat_statements", "temp_tablespaces": "pg_default"} | dict2items }}'
 
-  # For the other list params the element with an empty name matches nothing,
-  # so '""' works as an empty list, e.g. search_path = '' for secure schema usage.
-  # temp_tablespaces is empty by default, so it gets a value first.
-  - name: Set temp_tablespaces to a non-empty value
-    <<: *task_parameters
-    postgresql_alter_system:
-      <<: *pg_parameters
-      param: temp_tablespaces
-      value: pg_default
+    - name: Set list params to an empty list in check mode
+      <<: *task_parameters
+      check_mode: true
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: ''
+      loop: &null_list_params
+      - shared_preload_libraries
+      - unix_socket_directories
+      - search_path
+      - temp_tablespaces
 
-  - name: Set list params to an empty list in check mode
-    <<: *task_parameters
-    check_mode: true
-    postgresql_alter_system:
-      <<: *pg_parameters
-      param: '{{ item }}'
-      value: ''
-    loop: &empty_list_params
-    - search_path
-    - temp_tablespaces
+    - name: Check the result
+      assert:
+        that:
+        - item is changed
+        - item.executed_queries == ["ALTER SYSTEM SET \"" ~ item.item ~ "\" = NULL", "SELECT pg_reload_conf()"]
+      loop: '{{ result.results }}'
 
-  - name: Check the result
-    assert:
-      that:
-      - item is changed
-      - item.executed_queries == ["ALTER SYSTEM SET \"" ~ item.item ~ "\" = ''", "SELECT pg_reload_conf()"]
-    loop: '{{ result.results }}'
+    - name: Read the configuration after check mode
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: SELECT pg_read_file('postgresql.auto.conf') AS content
 
-  - name: Read the settings after check mode
-    <<: *task_parameters
-    postgresql_query:
-      <<: *pg_parameters
-      query: SELECT setting FROM pg_catalog.pg_settings WHERE name = %s
-      positional_args:
-      - '{{ item }}'
-    loop: *empty_list_params
+    - name: Check no empty list is stored
+      assert:
+        that:
+        - result.query_result[0]["content"] is not search("^" ~ item ~ " = ''$", multiline=True)
+      loop: *null_list_params
 
-  - name: Check nothing has changed
-    assert:
-      that:
-      - item.query_result[0]["setting"] != '""'
-    loop: '{{ result.results }}'
+    - name: Set list params to an empty list
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: ''
+      loop: *null_list_params
 
-  - name: Set list params to an empty list
-    <<: *task_parameters
-    postgresql_alter_system:
-      <<: *pg_parameters
-      param: '{{ item }}'
-      value: ''
-    loop: *empty_list_params
+    - name: Check the result
+      assert:
+        that:
+        - item is changed
+        - item.executed_queries == ["ALTER SYSTEM SET \"" ~ item.item ~ "\" = NULL", "SELECT pg_reload_conf()"]
+      loop: '{{ result.results }}'
 
-  - name: Check the result
-    assert:
-      that:
-      - item is changed
-      - item.executed_queries == ["ALTER SYSTEM SET \"" ~ item.item ~ "\" = ''", "SELECT pg_reload_conf()"]
-    loop: '{{ result.results }}'
+    - name: Read the configuration
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: SELECT pg_read_file('postgresql.auto.conf') AS content
 
-  - name: Read the settings
-    <<: *task_parameters
-    postgresql_query:
-      <<: *pg_parameters
-      query: SELECT setting FROM pg_catalog.pg_settings WHERE name = %s
-      positional_args:
-      - '{{ item }}'
-    loop: *empty_list_params
+    - name: Check PostgreSQL stores empty lists
+      assert:
+        that:
+        - result.query_result[0]["content"] is search("^" ~ item ~ " = ''$", multiline=True)
+      loop: *null_list_params
 
-  - name: Check PostgreSQL stores an element with an empty name
-    assert:
-      that:
-      - item.query_result[0]["setting"] == '""'
-    loop: '{{ result.results }}'
+    - name: Read the settings that apply without a restart
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: SELECT setting FROM pg_catalog.pg_settings WHERE name = %s
+        positional_args:
+        - '{{ item }}'
+      loop:
+      - search_path
+      - temp_tablespaces
 
-  - name: Set the empty lists again, also written as a quoted empty name
-    <<: *task_parameters
-    postgresql_alter_system:
-      <<: *pg_parameters
-      param: '{{ item.0 }}'
-      value: '{{ item.1 }}'
-    loop: "{{ ['search_path', 'temp_tablespaces'] | product(['', '\"\"']) | list }}"
+    - name: Check the settings are empty
+      assert:
+        that:
+        - item.query_result[0]["setting"] == ''
+      loop: '{{ result.results }}'
 
-  - name: Check idempotence
-    assert:
-      that:
-      - item is not changed
-      - item.executed_queries == []
-    loop: '{{ result.results }}'
+    - name: Set the empty lists again, also written as a quoted empty name
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item.0 }}'
+        value: '{{ item.1 }}'
+      loop: "{{ ['shared_preload_libraries', 'unix_socket_directories', 'search_path', 'temp_tablespaces'] | product(['', '\"\"']) | list }}"
 
-  - name: Reset the list params
-    <<: *task_parameters
-    postgresql_alter_system:
-      <<: *pg_parameters
-      param: '{{ item }}'
-      value: _RESET
-    loop: *empty_list_params
+    - name: Check idempotence
+      assert:
+        that:
+        - item is not changed
+        - item.executed_queries == []
+      loop: '{{ result.results }}'
+
+    # Empty by default; the value is accepted and an empty list stays empty
+    - name: Set the libraries loaded at connection to an empty list
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: ''
+      loop:
+      - session_preload_libraries
+      - local_preload_libraries
+
+    - name: Check the result
+      assert:
+        that:
+        - item is succeeded
+        - item.executed_queries in [[], ["ALTER SYSTEM SET \"" ~ item.item ~ "\" = NULL", "SELECT pg_reload_conf()"]]
+      loop: '{{ result.results }}'
+
+    always:
+    - name: Reset the list params
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: _RESET
+      loop:
+      - shared_preload_libraries
+      - session_preload_libraries
+      - local_preload_libraries
+      - unix_socket_directories
+      - search_path
+      - temp_tablespaces
+
+  - name: Test empty lists before NULL is supported
+    when: empty_list_null is failed
+    block:
+    - name: shared_preload_libraries with this value must fail
+      <<: *task_parameters
+      ignore_errors: true
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: shared_preload_libraries
+        value: ''
+
+    - name: Check the result
+      assert:
+        that:
+        - result is failed
+        - result.msg is search("is not supported by the module before PostgreSQL 19 to avoid crashe")
+
+    # ALTER SYSTEM SET would store '""' for these list params: a library with
+    # an empty name that makes every new connection fail, or a socket directory
+    # with an empty name that makes PostgreSQL fail to start
+    - name: Set list params with an empty value, must fail
+      <<: *task_parameters
+      ignore_errors: true
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: ''
+      loop:
+      - session_preload_libraries
+      - local_preload_libraries
+      - unix_socket_directories
+
+    - name: Check the result
+      assert:
+        that:
+        - item is failed
+        - item is not changed
+        - item.msg is search("Due to a PostgreSQL bug in resetting " ~ item.item)
+      loop: '{{ result.results }}'
+
+    - name: Read the configuration after setting empty lists
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: SELECT pg_read_file('postgresql.auto.conf') AS content
+
+    - name: Check the configuration has not changed
+      assert:
+        that:
+        - result.query_result == original_config.query_result
+
+    # For the other list params the element with an empty name matches nothing,
+    # so '""' works as an empty list, e.g. search_path = '' for secure schema usage.
+    # temp_tablespaces is empty by default, so it gets a value first.
+    - name: Set temp_tablespaces to a non-empty value
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: temp_tablespaces
+        value: pg_default
+
+    - name: Set list params to an empty list in check mode
+      <<: *task_parameters
+      check_mode: true
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: ''
+      loop: &empty_list_params
+      - search_path
+      - temp_tablespaces
+
+    - name: Check the result
+      assert:
+        that:
+        - item is changed
+        - item.executed_queries == ["ALTER SYSTEM SET \"" ~ item.item ~ "\" = ''", "SELECT pg_reload_conf()"]
+      loop: '{{ result.results }}'
+
+    - name: Read the settings after check mode
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: SELECT setting FROM pg_catalog.pg_settings WHERE name = %s
+        positional_args:
+        - '{{ item }}'
+      loop: *empty_list_params
+
+    - name: Check nothing has changed
+      assert:
+        that:
+        - item.query_result[0]["setting"] != '""'
+      loop: '{{ result.results }}'
+
+    - name: Set list params to an empty list
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: ''
+      loop: *empty_list_params
+
+    - name: Check the result
+      assert:
+        that:
+        - item is changed
+        - item.executed_queries == ["ALTER SYSTEM SET \"" ~ item.item ~ "\" = ''", "SELECT pg_reload_conf()"]
+      loop: '{{ result.results }}'
+
+    - name: Read the settings
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: SELECT setting FROM pg_catalog.pg_settings WHERE name = %s
+        positional_args:
+        - '{{ item }}'
+      loop: *empty_list_params
+
+    - name: Check PostgreSQL stores an element with an empty name
+      assert:
+        that:
+        - item.query_result[0]["setting"] == '""'
+      loop: '{{ result.results }}'
+
+    - name: Set the empty lists again, also written as a quoted empty name
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item.0 }}'
+        value: '{{ item.1 }}'
+      loop: "{{ ['search_path', 'temp_tablespaces'] | product(['', '\"\"']) | list }}"
+
+    - name: Check idempotence
+      assert:
+        that:
+        - item is not changed
+        - item.executed_queries == []
+      loop: '{{ result.results }}'
+
+    - name: Reset the list params
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: '{{ item }}'
+        value: _RESET
+      loop: *empty_list_params
 
   # A line break outside double quotes cannot be split into list elements
   - name: Set list params with an unquoted line break, must fail

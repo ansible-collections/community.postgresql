@@ -11,6 +11,7 @@ from ansible_collections.community.postgresql.plugins.modules import postgresql_
 from ansible_collections.community.postgresql.plugins.modules.postgresql_alter_system import (
     build_value_class,
     check_pg_version,
+    check_empty_list,
     check_problematic_params,
     convert_ret_vals,
     normalize_bool_val,
@@ -199,31 +200,51 @@ def test_check_pg_version(m_ansible_module, _input, warn_msg):
 
 EMPTY_LIST_ERR = ('Due to a PostgreSQL bug in resetting %s '
                   'with ALTER SYSTEM SET, setting it as an empty string '
-                  'is not supported by the module to avoid crashes. '
-                  'Use `value: _RESET` instead. '
-                  'If you think the bug has been fixed, please let us know.')
+                  'is not supported by the module before PostgreSQL 19 to avoid crashes. '
+                  'Use `value: _RESET` instead.')
 
 
-@pytest.mark.parametrize('param_input,value_input,err_msg', [
-    ('work_mem', '1024', None),
-    ('log_destination', '', None),
-    ('shared_preload_libraries', 'pg_stat_statements', None),
-    ('shared_preload_libraries', '', EMPTY_LIST_ERR % 'shared_preload_libraries'),
-    ('session_preload_libraries', '', EMPTY_LIST_ERR % 'session_preload_libraries'),
-    ('local_preload_libraries', ' ', EMPTY_LIST_ERR % 'local_preload_libraries'),
-    ('shared_preload_libraries', '""', EMPTY_LIST_ERR % 'shared_preload_libraries'),
-    ('unix_socket_directories', '', EMPTY_LIST_ERR % 'unix_socket_directories'),
-    # For the other list params an empty list is valid
-    ('search_path', ', ,', None),
-    ('search_path', '', None),
-    ('search_path', '""', None),
-    ('temp_tablespaces', '', None),
-    ('output_plugin_libraries', '', None),
-    ('oauth_validator_libraries', '', None),
+# Empty lists are valid syntax for every parameter;
+# check_empty_list() rejects them where needed
+@pytest.mark.parametrize('param_input,value_input', [
+    ('work_mem', '1024'),
+    ('log_destination', ''),
+    ('shared_preload_libraries', 'pg_stat_statements'),
+    ('shared_preload_libraries', ''),
+    ('unix_socket_directories', ', ,'),
+    ('search_path', '""'),
+    ('oauth_validator_libraries', ''),
 ]
 )
-def test_check_problematic_params(m_ansible_module, param_input, value_input, err_msg):
+def test_check_problematic_params(m_ansible_module, param_input, value_input):
     check_problematic_params(m_ansible_module, param_input, value_input)
+    assert m_ansible_module.err_msg is None
+
+
+@pytest.mark.parametrize('param_input,value_input,pg_ver,err_msg', [
+    ('shared_preload_libraries', 'pg_stat_statements', 180000, None),
+    ('shared_preload_libraries', '', 180000, EMPTY_LIST_ERR % 'shared_preload_libraries'),
+    ('session_preload_libraries', '', 180000, EMPTY_LIST_ERR % 'session_preload_libraries'),
+    ('local_preload_libraries', ' ', 180000, EMPTY_LIST_ERR % 'local_preload_libraries'),
+    ('shared_preload_libraries', '""', 180000, EMPTY_LIST_ERR % 'shared_preload_libraries'),
+    ('unix_socket_directories', '', 140000, EMPTY_LIST_ERR % 'unix_socket_directories'),
+    ('unix_socket_directories', '', 130000, EMPTY_LIST_ERR % 'unix_socket_directories'),
+    # For the other list params an empty list is valid
+    ('search_path', ', ,', 180000, None),
+    ('search_path', '', 180000, None),
+    ('search_path', '""', 180000, None),
+    ('temp_tablespaces', '', 180000, None),
+    ('output_plugin_libraries', '', 180000, None),
+    ('oauth_validator_libraries', '', 180000, None),
+    # PostgreSQL 19 and later set an empty list with NULL
+    ('shared_preload_libraries', '', 190000, None),
+    ('session_preload_libraries', '""', 190000, None),
+    ('local_preload_libraries', ' ', 190000, None),
+    ('unix_socket_directories', ', ,', 190000, None),
+]
+)
+def test_check_empty_list(m_ansible_module, param_input, value_input, pg_ver, err_msg):
+    check_empty_list(m_ansible_module, param_input, value_input, pg_ver)
     assert m_ansible_module.err_msg == err_msg
 
 
@@ -845,9 +866,34 @@ def test_main_quoted_and_unquoted_names(mocker, m_pg_cursor, name, logical_name,
 @pytest.mark.parametrize('name', [
     'shared_preload_libraries', '"shared_preload_libraries"', 'session_preload_libraries', 'unix_socket_directories',
 ])
-def test_main_quoted_name_cannot_bypass_problematic_param_check(mocker, name):
+def test_main_quoted_name_cannot_bypass_problematic_param_check(mocker, m_pg_cursor, name):
     module = mocker.MagicMock()
     module.params = dict(param=name, value='', session_role=None, trust_input=True)
+    module.fail_json.side_effect = ValueError
+    mocker.patch.object(postgresql_alter_system, 'AnsibleModule', return_value=module)
+    mocker.patch.object(postgresql_alter_system, 'ensure_required_libs')
+    mocker.patch.object(postgresql_alter_system, 'get_conn_params', return_value={})
+    mocker.patch.object(postgresql_alter_system, 'pg_cursor_args', {})
+    connection = mocker.MagicMock()
+    connection.cursor.return_value = m_pg_cursor
+    mocker.patch.object(postgresql_alter_system, 'connect_to_db', return_value=(connection, None))
+    mocker.patch.object(postgresql_alter_system, 'get_server_version', return_value=180000)
+
+    with pytest.raises(ValueError):
+        postgresql_alter_system.main()
+
+    module.fail_json.assert_called_once()
+    assert 'Use `value: _RESET` instead.' in module.fail_json.call_args.kwargs['msg']
+    # The check fails before the parameter is read or set
+    m_pg_cursor.execute.assert_not_called()
+    assert postgresql_alter_system.executed_queries == []
+
+
+# The list syntax is checked before connecting, for the parameters of all versions
+@pytest.mark.parametrize('name', ['search_path', 'unix_socket_directories', 'oauth_validator_libraries'])
+def test_main_invalid_list_fails_before_connecting(mocker, name):
+    module = mocker.MagicMock()
+    module.params = dict(param=name, value='a\nb', session_role=None, trust_input=True)
     module.fail_json.side_effect = ValueError
     mocker.patch.object(postgresql_alter_system, 'AnsibleModule', return_value=module)
     ensure_libs = mocker.patch.object(postgresql_alter_system, 'ensure_required_libs', side_effect=AssertionError)
@@ -856,19 +902,26 @@ def test_main_quoted_name_cannot_bypass_problematic_param_check(mocker, name):
         postgresql_alter_system.main()
 
     module.fail_json.assert_called_once()
-    assert 'Use `value: _RESET` instead.' in module.fail_json.call_args.kwargs['msg']
+    assert module.fail_json.call_args.kwargs['msg'].startswith('Cannot split the value of %s' % name)
     ensure_libs.assert_not_called()
 
 
-@pytest.mark.parametrize('param,value,current,changed', [
-    ('search_path', '', '"$user", public', True),
-    ('search_path', '""', '"$user", public', True),
-    ('temp_tablespaces', ', ,', 'ts1', True),
-    # PostgreSQL stores an empty list as '""'
-    ('search_path', '', '""', False),
-    ('temp_tablespaces', '""', '""', False),
+@pytest.mark.parametrize('param,value,current,changed,pg_ver,sql_value', [
+    ('search_path', '', '"$user", public', True, 180000, "''"),
+    ('search_path', '""', '"$user", public', True, 180000, "''"),
+    ('temp_tablespaces', ', ,', 'ts1', True, 180000, "''"),
+    # PostgreSQL stores an empty list as '""' before version 19
+    ('search_path', '', '""', False, 180000, None),
+    ('temp_tablespaces', '""', '""', False, 180000, None),
+    # and as '' since version 19, where NULL sets an empty list
+    ('search_path', '', '"$user", public', True, 190000, 'NULL'),
+    ('search_path', '""', '"$user", public', True, 190000, 'NULL'),
+    ('shared_preload_libraries', '', 'pg_stat_statements', True, 190000, 'NULL'),
+    ('unix_socket_directories', ', ,', '/var/run/postgresql', True, 190000, 'NULL'),
+    ('search_path', '', '', False, 190000, None),
+    ('session_preload_libraries', '""', '', False, 190000, None),
 ])
-def test_main_empty_list(mocker, m_pg_cursor, param, value, current, changed):
+def test_main_empty_list(mocker, m_pg_cursor, param, value, current, changed, pg_ver, sql_value):
     module = mocker.MagicMock()
     module.params = dict(param=param, value=value, session_role=None, trust_input=True)
     module.check_mode = True
@@ -879,7 +932,7 @@ def test_main_empty_list(mocker, m_pg_cursor, param, value, current, changed):
     connection = mocker.MagicMock()
     connection.cursor.return_value = m_pg_cursor
     mocker.patch.object(postgresql_alter_system, 'connect_to_db', return_value=(connection, None))
-    mocker.patch.object(postgresql_alter_system, 'get_server_version', return_value=180000)
+    mocker.patch.object(postgresql_alter_system, 'get_server_version', return_value=pg_ver)
     m_pg_cursor.fetchall.return_value = [dict(
         setting=current, reset_val=current, unit=None, context='user', vartype='string', enumvals=None,
         boot_val='', min_val=None, max_val=None, pending_restart=False, source='configuration file',
@@ -889,7 +942,7 @@ def test_main_empty_list(mocker, m_pg_cursor, param, value, current, changed):
 
     module.fail_json.assert_not_called()
     assert module.exit_json.call_args.kwargs['changed'] is changed
-    queries = ['ALTER SYSTEM SET "%s" = \'\'' % param, 'SELECT pg_reload_conf()'] if changed else []
+    queries = ['ALTER SYSTEM SET "%s" = %s' % (param, sql_value), 'SELECT pg_reload_conf()'] if changed else []
     assert postgresql_alter_system.executed_queries == queries
 
 
