@@ -472,7 +472,10 @@ class Sequence(object):
         """
         # After a schema change the sequence is found in the new schema.
         schema = self.new_schema or self.schema
-        query = 'COMMENT ON SEQUENCE %s.%s IS %%(comment)s' % (pg_quote_name(schema), pg_quote_name(self.name))
+        # The statement takes the comment as a parameter, so a per cent sign in a
+        # name must be doubled.
+        query = 'COMMENT ON SEQUENCE %s.%s IS %%(comment)s' % (
+            pg_quote_name(schema, for_params=True), pg_quote_name(self.name, for_params=True))
 
         return exec_sql(self, query, query_params={'comment': self.module.params['comment']},
                         return_bool=True)

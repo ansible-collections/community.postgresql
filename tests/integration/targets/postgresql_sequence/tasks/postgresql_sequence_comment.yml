@@ -198,6 +198,52 @@
       that:
       - result.query_result[0]['comment'] == 'Moved sequence'
 
+  # The comment is passed as a query parameter, so a per cent sign in a name
+  # must not be read as a placeholder
+  - name: postgresql_sequence - set a comment on sequences whose names contain a per cent sign
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: "{{ item }}"
+      schema: comment_schema2
+      comment: Per cent sequence
+    loop:
+    - '100%_ids'
+    - '%(comment)s'
+
+  - assert:
+      that:
+      - result.results[0] is changed
+      - result.results[1] is changed
+
+  - name: postgresql_sequence - check the comments of the per cent sequences
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT c.relname, obj_description(c.oid, 'pg_class') AS comment
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
+        WHERE c.relkind = 'S' AND n.nspname = 'comment_schema2'
+        AND c.relname IN ('100%_ids', '%(comment)s')
+
+  - assert:
+      that:
+      - result.rowcount == 2
+      - result.query_result | map(attribute='comment') | unique == ['Per cent sequence']
+
+  - name: postgresql_sequence - set the same comment on a per cent sequence again
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: '100%_ids'
+      schema: comment_schema2
+      comment: Per cent sequence
+
+  - assert:
+      that:
+      - result is not changed
+
   always:
 
   - name: postgresql_sequence - clean up the comment tests
