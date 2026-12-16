@@ -1,0 +1,312 @@
+# Test for https://github.com/ansible-collections/community.postgresql/issues/842
+# The schema argument accepts a list of schemas.
+
+- vars:
+    task_parameters: &task_parameters
+      become_user: "{{ pg_user }}"
+      become: true
+    pg_parameters: &pg_parameters
+      login_user: "{{ pg_user }}"
+      login_db: "{{ db_name }}"
+    acl_query: >-
+      SELECT n.nspname || '.' || c.relname AS tbl
+      FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r' AND n.nspname IN ('privs_list_a', 'privs_list_b', 'privs_list_c')
+      AND has_table_privilege('{{ db_user2 }}', c.oid, 'SELECT')
+      ORDER BY 1
+
+  block:
+  - name: Create DB
+    <<: *task_parameters
+    postgresql_db:
+      name: "{{ db_name }}"
+      login_user: "{{ pg_user }}"
+
+  - name: Create role to grant privileges to
+    <<: *task_parameters
+    postgresql_user:
+      <<: *pg_parameters
+      name: "{{ db_user2 }}"
+
+  - name: Create schemas and tables
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: |
+        CREATE SCHEMA privs_list_a;
+        CREATE SCHEMA privs_list_b;
+        CREATE SCHEMA privs_list_c;
+        CREATE TABLE privs_list_a.t1 (id int);
+        CREATE TABLE privs_list_a.t2 (id int);
+        CREATE TABLE privs_list_b.t3 (id int);
+        CREATE TABLE privs_list_c.t4 (id int);
+
+  - name: Grant SELECT on all tables in two schemas, check mode
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: ALL_IN_SCHEMA
+      schema:
+      - privs_list_a
+      - privs_list_b
+      roles: "{{ db_user2 }}"
+    check_mode: true
+    register: result
+
+  - name: Check that nothing was granted in check mode
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ acl_query }}"
+    register: acl
+
+  - assert:
+      that:
+      - result is changed
+      - acl.rowcount == 0
+
+  - name: Grant SELECT on all tables in two schemas
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: ALL_IN_SCHEMA
+      schema:
+      - privs_list_a
+      - privs_list_b
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - name: Check the granted privileges
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ acl_query }}"
+    register: acl
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries | length == 2
+      - acl.query_result | map(attribute='tbl') | list == ['privs_list_a.t1', 'privs_list_a.t2', 'privs_list_b.t3']
+
+  - name: Grant again, nothing changes
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: ALL_IN_SCHEMA
+      schema:
+      - privs_list_a
+      - privs_list_b
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - assert:
+      that:
+      - result is not changed
+
+  - name: Grant with a comma separated string, one schema is new
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: ALL_IN_SCHEMA
+      schema: privs_list_b,privs_list_c
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - name: Check the granted privileges
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ acl_query }}"
+    register: acl
+
+  - assert:
+      that:
+      - result is changed
+      - "'privs_list_c.t4' in acl.query_result | map(attribute='tbl') | list"
+
+  - name: Fail when one of the schemas does not exist
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: ALL_IN_SCHEMA
+      schema:
+      - privs_list_a
+      - privs_list_missing
+      roles: "{{ db_user2 }}"
+      state: absent
+    register: result
+    ignore_errors: true
+
+  - name: Check that the failed task changed nothing
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ acl_query }}"
+    register: acl
+
+  - assert:
+      that:
+      - result is failed
+      - "'privs_list_missing' in result.msg"
+      - acl.rowcount == 4
+
+  - name: Fail when not-specified is combined with other schemas
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: t1
+      schema:
+      - not-specified
+      - privs_list_a
+      roles: "{{ db_user2 }}"
+    register: result
+    ignore_errors: true
+
+  - assert:
+      that:
+      - result is failed
+      - "'not-specified' in result.msg"
+
+  - name: Revoke SELECT on all tables in three schemas
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: ALL_IN_SCHEMA
+      schema:
+      - privs_list_a
+      - privs_list_b
+      - privs_list_c
+      roles: "{{ db_user2 }}"
+      state: absent
+    register: result
+
+  - name: Check that the privileges are gone
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ acl_query }}"
+    register: acl
+
+  - assert:
+      that:
+      - result is changed
+      - acl.rowcount == 0
+
+  - name: Set default privileges in two schemas
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: default_privs
+      privs: SELECT
+      objs: TABLES
+      schema:
+      - privs_list_a
+      - privs_list_b
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - name: Check the default privileges
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT n.nspname FROM pg_default_acl AS d
+        JOIN pg_namespace AS n ON n.oid = d.defaclnamespace
+        WHERE n.nspname LIKE 'privs_list_%' ORDER BY 1
+    register: acl
+
+  - assert:
+      that:
+      - result is changed
+      - acl.query_result | map(attribute='nspname') | list == ['privs_list_a', 'privs_list_b']
+
+  # An empty schema, as a templated default gives it, still means public
+  - name: Create a table in public
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: CREATE TABLE public.privs_list_pub (id int)
+
+  - name: Grant SELECT with an empty schema
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: table
+      privs: SELECT
+      objs: privs_list_pub
+      schema: "{{ privs_list_no_schema | default('') }}"
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - name: Check that the table in public got the privilege
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT has_table_privilege('{{ db_user2 }}',
+        'public.privs_list_pub', 'SELECT') AS granted
+    register: acl
+
+  - assert:
+      that:
+      - result is changed
+      - acl.query_result[0].granted
+
+  - name: An empty schema is still accepted for a type without schemas
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: database
+      privs: CONNECT
+      objs: "{{ db_name }}"
+      schema: ''
+      roles: "{{ db_user2 }}"
+    register: result
+
+  - assert:
+      that:
+      - result is succeeded
+
+  always:
+  - name: Remove the default privileges
+    <<: *task_parameters
+    postgresql_privs:
+      <<: *pg_parameters
+      type: default_privs
+      privs: SELECT
+      objs: TABLES
+      schema:
+      - privs_list_a
+      - privs_list_b
+      roles: "{{ db_user2 }}"
+      state: absent
+    ignore_errors: true
+
+  - name: Drop the test schemas
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: DROP SCHEMA IF EXISTS privs_list_a, privs_list_b, privs_list_c CASCADE
+    ignore_errors: true
+
+  - name: Drop the test table in public
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: DROP TABLE IF EXISTS public.privs_list_pub
+    ignore_errors: true

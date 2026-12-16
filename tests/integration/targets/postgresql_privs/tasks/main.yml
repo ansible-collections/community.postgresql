@@ -21,3 +21,7 @@
 # Tests involving foreign tables:
 - include_tasks: postgresql_privs_foreign_tables.yml
   when: postgres_version_resp.stdout is version('9.4', '>=')
+
+# Tests for passing a list of schemas:
+- include_tasks: postgresql_privs_schema_list.yml
+  when: postgres_version_resp.stdout is version('9.4', '>=')

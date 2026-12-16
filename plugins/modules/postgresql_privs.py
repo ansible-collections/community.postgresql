@@ -68,13 +68,19 @@ options:
     - obj
   schema:
     description:
-    - Schema that contains the database objects specified via I(objs).
+    - Schema or list of schemas that contain the database objects specified via I(objs).
     - May only be provided if I(type) is C(table), C(sequence), C(function), C(procedure), C(type),
       or C(default_privs). Defaults to C(public) in these cases.
     - Pay attention, for embedded types when I(type=type)
       I(schema) can be C(pg_catalog) or C(information_schema) respectively.
     - If not specified, uses C(public). Not to pass any schema, use C(not-specified).
-    type: str
+    - When several schemas are passed, the privileges are set in each of them,
+      as if the module were run once per schema. C(not-specified) cannot be
+      combined with other schemas.
+    - Accepting a list of schemas is supported since collection version 5.2.0.
+      A comma separated string is split into a list of schemas.
+    type: list
+    elements: str
   roles:
     description:
     - Comma separated list of role (user/group) names to set permissions for.
@@ -324,6 +330,17 @@ EXAMPLES = r'''
     schema: common
 
 # Available since collection version 1.3.0
+# Grant 'select' on all tables in schemas 'sales' and 'hr' to role 'reporting'
+- name: GRANT SELECT ON ALL TABLES IN SCHEMA sales, hr TO reporting
+  community.postgresql.postgresql_privs:
+    type: table
+    privs: SELECT
+    objs: ALL_IN_SCHEMA
+    schema:
+    - sales
+    - hr
+    role: reporting
+
 # Grant 'execute' permissions on all procedures in schema 'common' to role 'caller'
 # Needs PostreSQL 11 or higher and community.postgresql 1.3.0 or higher
 - name: GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA common TO caller
@@ -999,7 +1016,7 @@ def main():
                            'type',
                            'parameter', ]),
         objs=dict(required=False, aliases=['obj']),
-        schema=dict(required=False),
+        schema=dict(required=False, type='list', elements='str'),
         roles=dict(required=True, aliases=['role']),
         session_role=dict(required=False),
         target_roles=dict(required=False),
@@ -1019,15 +1036,31 @@ def main():
     # Create type object as namespace for module params
     p = type('Params', (), module.params)
 
-    # param "schema": default, allowed depends on param "type"
+    # param "schema": default, allowed depends on param "type".
+    # It is normalized to a list of schemas; None stands for "no schema".
+    # Empty items are dropped first: an empty string (for example from
+    # "{{ my_schema | default('') }}") becomes [''] as a list, and must
+    # still mean "not given", as it did before lists were accepted.
+    p.schema = [s for s in (p.schema or []) if s]
     if p.type in ['table', 'sequence', 'function', 'procedure', 'type', 'default_privs']:
-        if (p.objs and p.objs.upper() == 'SCHEMAS') or p.schema == 'not-specified':
-            p.schema = None
+        if p.schema and 'not-specified' in p.schema and len(p.schema) > 1:
+            module.fail_json(msg='Argument "schema": "not-specified" cannot be '
+                                 'combined with other schemas.')
+        if (p.objs and p.objs.upper() == 'SCHEMAS') or p.schema == ['not-specified']:
+            schemas = [None]
+        elif p.schema:
+            # Drop duplicates, keep the order
+            schemas = []
+            for schema in p.schema:
+                if schema not in schemas:
+                    schemas.append(schema)
         else:
-            p.schema = p.schema or 'public'
+            schemas = ['public']
     elif p.schema:
         module.fail_json(msg='Argument "schema" is not allowed '
                              'for type "%s".' % p.type)
+    else:
+        schemas = [None]
 
     # param "objs": ALL_IN_SCHEMA can be used only
     # when param "type" is table, sequence, function or procedure
@@ -1055,7 +1088,7 @@ def main():
     # Check input
     if not p.trust_input:
         # Check input for potentially dangerous elements:
-        check_input(module, p.roles, p.target_roles, p.session_role, p.schema)
+        check_input(module, p.roles, p.target_roles, p.session_role, schemas)
 
     # Connect to Database
     conn = Connection(p, module)
@@ -1076,16 +1109,9 @@ def main():
             privs = None
         # objs:
         orig_objs = None
+        objs = None
         if p.objs == 'ALL_IN_SCHEMA':
-            if p.type == 'table':
-                objs = conn.get_all_tables_in_schema(p.schema)
-            elif p.type == 'sequence':
-                objs = conn.get_all_sequences_in_schema(p.schema)
-            elif p.type == 'function':
-                objs = conn.get_all_functions_in_schema(p.schema)
-            elif p.type == 'procedure':
-                objs = conn.get_all_procedures_in_schema(p.schema)
-
+            # The objects are looked up per schema below
             if conn.pg_version >= 90000:
                 if p.type == 'table':
                     orig_objs = 'ALL TABLES IN SCHEMA'
@@ -1150,18 +1176,32 @@ def main():
         else:
             target_roles = None
 
-        changed = conn.manipulate_privs(
-            obj_type=p.type,
-            privs=privs,
-            objs=objs,
-            orig_objs=orig_objs,
-            roles=roles,
-            target_roles=target_roles,
-            state=p.state,
-            grant_option=p.grant_option,
-            schema_qualifier=p.schema,
-            fail_on_role=fail_on_role,
-        )
+        changed = False
+        for schema in schemas:
+            schema_objs = objs
+            if p.objs == 'ALL_IN_SCHEMA':
+                if p.type == 'table':
+                    schema_objs = conn.get_all_tables_in_schema(schema)
+                elif p.type == 'sequence':
+                    schema_objs = conn.get_all_sequences_in_schema(schema)
+                elif p.type == 'function':
+                    schema_objs = conn.get_all_functions_in_schema(schema)
+                elif p.type == 'procedure':
+                    schema_objs = conn.get_all_procedures_in_schema(schema)
+
+            schema_changed = conn.manipulate_privs(
+                obj_type=p.type,
+                privs=privs,
+                objs=schema_objs,
+                orig_objs=orig_objs,
+                roles=roles,
+                target_roles=target_roles,
+                state=p.state,
+                grant_option=p.grant_option,
+                schema_qualifier=schema,
+                fail_on_role=fail_on_role,
+            )
+            changed = changed or schema_changed
 
     except Error as e:
         conn.rollback()
