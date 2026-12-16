@@ -1,0 +1,217 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+####################################################################
+# The comment argument sets, changes and resets the comment of a   #
+# sequence, and is idempotent.                                     #
+####################################################################
+
+- name: postgresql_sequence - comment
+  become_user: "{{ pg_user }}"
+  become: true
+  vars:
+    task_parameters: &task_parameters
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: "{{ pg_user }}"
+      login_db: postgres
+    comment_query: >-
+      SELECT obj_description('comment_schema.comment_seq'::regclass, 'pg_class') AS comment
+  block:
+
+  - name: postgresql_sequence - create a schema for the comment tests
+    postgresql_schema:
+      <<: *pg_parameters
+      name: comment_schema
+
+  - name: postgresql_sequence - create a sequence with a comment
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      comment: Test sequence 1
+
+  - assert:
+      that:
+      - result is changed
+      - result.comment == 'Test sequence 1'
+      - result.queries == ['CREATE SEQUENCE "comment_schema"."comment_seq"', "COMMENT ON SEQUENCE \"comment_schema\".\"comment_seq\" IS 'Test sequence 1'"]
+
+  - name: postgresql_sequence - check the comment
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ comment_query }}"
+
+  - assert:
+      that:
+      - result.query_result[0]['comment'] == 'Test sequence 1'
+
+  - name: postgresql_sequence - set the same comment
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      comment: Test sequence 1
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
+  - name: postgresql_sequence - set another comment in check mode
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      comment: Test sequence 2
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+
+  - name: postgresql_sequence - check the comment did not change
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ comment_query }}"
+
+  - assert:
+      that:
+      - result.query_result[0]['comment'] == 'Test sequence 1'
+
+  - name: postgresql_sequence - set another comment
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      comment: Test sequence 2
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["COMMENT ON SEQUENCE \"comment_schema\".\"comment_seq\" IS 'Test sequence 2'"]
+
+  - name: postgresql_sequence - do not pass a comment
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+
+  - assert:
+      that:
+      - result is not changed
+      - result.comment == 'Test sequence 2'
+
+  - name: postgresql_sequence - reset the comment
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      comment: ''
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["COMMENT ON SEQUENCE \"comment_schema\".\"comment_seq\" IS ''"]
+
+  - name: postgresql_sequence - check the comment is gone
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ comment_query }}"
+
+  - assert:
+      that:
+      - result.query_result[0]['comment'] == None
+
+  - name: postgresql_sequence - reset the comment again
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      comment: ''
+
+  - assert:
+      that:
+      - result is not changed
+
+  # A sequence with the same name in another schema must not be mistaken for this one
+  - name: postgresql_sequence - create a sequence with the same name and a comment in public
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      comment: Public sequence
+
+  - assert:
+      that:
+      - result is changed
+
+  - name: postgresql_sequence - the reset comment in comment_schema is still empty
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      comment: ''
+
+  - assert:
+      that:
+      - result is not changed
+      - result.comment == ''
+
+  - name: postgresql_sequence - create the new schema
+    postgresql_schema:
+      <<: *pg_parameters
+      name: comment_schema2
+
+  - name: postgresql_sequence - move the sequence and set a comment at once
+    <<: *task_parameters
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      schema: comment_schema
+      newschema: comment_schema2
+      comment: Moved sequence
+
+  - assert:
+      that:
+      - result is changed
+      - result.newschema == 'comment_schema2'
+      - result.queries == ['ALTER SEQUENCE "comment_schema"."comment_seq" SET SCHEMA "comment_schema2"', "COMMENT ON SEQUENCE \"comment_schema2\".\"comment_seq\" IS 'Moved sequence'"]
+
+  - name: postgresql_sequence - check the comment of the moved sequence
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT obj_description('comment_schema2.comment_seq'::regclass, 'pg_class') AS comment"
+
+  - assert:
+      that:
+      - result.query_result[0]['comment'] == 'Moved sequence'
+
+  always:
+
+  - name: postgresql_sequence - clean up the comment tests
+    postgresql_schema:
+      <<: *pg_parameters
+      name: "{{ item }}"
+      state: absent
+      cascade_drop: true
+    loop:
+    - comment_schema
+    - comment_schema2
+
+  - name: postgresql_sequence - drop the public sequence
+    postgresql_sequence:
+      <<: *pg_parameters
+      name: comment_seq
+      state: absent

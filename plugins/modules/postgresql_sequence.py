@@ -123,10 +123,16 @@ options:
     - Name of database to connect to and run queries against.
     type: str
     default: ''
+  comment:
+    description:
+    - Sets a comment on the sequence.
+    - To reset the comment, pass an empty string.
+    type: str
+    version_added: '5.2.0'
   trust_input:
     description:
     - If C(false), check whether values of parameters I(sequence), I(schema),
-      I(owner), I(newschema), I(session_role) are potentially dangerous.
+      I(owner), I(newschema), I(session_role), I(comment) are potentially dangerous.
     - It makes sense to use C(false) only when SQL injections via the parameters are possible.
     type: bool
     default: true
@@ -207,6 +213,16 @@ EXAMPLES = r'''
     name: foobar
     owner: foobar
 
+- name: Set a comment on a sequence called foobar
+  community.postgresql.postgresql_sequence:
+    name: foobar
+    comment: Numbers for the foobar table
+
+- name: Remove the comment from a sequence called foobar
+  community.postgresql.postgresql_sequence:
+    name: foobar
+    comment: ''
+
 - name: Drop a sequence called foobar
   community.postgresql.postgresql_sequence:
     name: foobar
@@ -283,6 +299,12 @@ newschema:
     returned: success
     type: str
     sample: 'foobar'
+comment:
+    description: The comment of the sequence, or an empty string if it has none.
+    returned: success
+    type: str
+    sample: 'Numbers for the foobar table'
+    version_added: '5.2.0'
 '''
 
 
@@ -323,6 +345,7 @@ class Sequence(object):
         increment (int) -- increment value of the sequence
         cycle (bool) -- sequence can cycle or not
         new_schema (str) -- name of the new schema
+        comment (str) -- comment of the sequence, empty if it has none
         exists (bool) -- sequence exists or not
     """
 
@@ -340,6 +363,7 @@ class Sequence(object):
         self.increment = ''
         self.cycle = ''
         self.new_schema = ''
+        self.comment = ''
         self.exists = False
         # Collect info
         self.get_info()
@@ -355,12 +379,14 @@ class Sequence(object):
                  "s.minimum_value AS min_value, "
                  "s.maximum_value AS max_value, "
                  "s.increment AS increment_by, "
-                 "s.cycle_option AS cycle "
+                 "s.cycle_option AS cycle, "
+                 "obj_description(c.oid, 'pg_class') AS comment "
                  "FROM information_schema.sequences s "
                  "JOIN pg_class c ON c.relname = s.sequence_name "
                  "LEFT JOIN pg_namespace n ON n.oid = c.relnamespace "
                  "WHERE NOT pg_is_other_temp_schema(n.oid) "
                  "AND c.relkind = 'S'::\"char\" "
+                 "AND n.nspname = s.sequence_schema "
                  "AND sequence_name = %(name)s "
                  "AND sequence_schema = %(schema)s")
 
@@ -383,6 +409,7 @@ class Sequence(object):
             self.maxvalue = res[0]['max_value']
             self.increment = res[0]['increment_by']
             self.cycle = res[0]['cycle']
+            self.comment = res[0]['comment'] or ''
 
     def create(self):
         """Implements CREATE SEQUENCE command behavior."""
@@ -438,6 +465,18 @@ class Sequence(object):
 
         return exec_sql(self, ' '.join(query), return_bool=True)
 
+    def set_comment(self):
+        """Implements COMMENT ON SEQUENCE command behavior.
+
+        PostgreSQL removes the comment when it is an empty string.
+        """
+        # After a schema change the sequence is found in the new schema.
+        schema = self.new_schema or self.schema
+        query = 'COMMENT ON SEQUENCE %s.%s IS %%(comment)s' % (pg_quote_name(schema), pg_quote_name(self.name))
+
+        return exec_sql(self, query, query_params={'comment': self.module.params['comment']},
+                        return_bool=True)
+
     def __add_schema(self):
         return '%s.%s' % (pg_quote_name(self.schema), pg_quote_name(self.name))
 
@@ -465,6 +504,7 @@ def main():
         login_db=dict(type='str', default=''),
         session_role=dict(type='str'),
         trust_input=dict(type="bool", default=True),
+        comment=dict(type='str'),
     )
     module = AnsibleModule(
         argument_spec=argument_spec,
@@ -479,6 +519,7 @@ def main():
             ['cascade', 'cycle'],
             ['cascade', 'owner'],
             ['cascade', 'newschema'],
+            ['cascade', 'comment'],
         ]
     )
 
@@ -490,6 +531,7 @@ def main():
             module.params['owner'],
             module.params['newschema'],
             module.params['session_role'],
+            module.params['comment'],
         )
 
     # Note: we don't need to check mutually exclusive params here, because they are
@@ -545,6 +587,12 @@ def main():
                 if changed:
                     data.new_schema = module.params['newschema']
 
+        # Set comment
+        if module.params['comment'] is not None:
+            if data.comment != module.params['comment']:
+                changed = data.set_comment() or changed
+                data.comment = module.params['comment']
+
     # Rollback if it's possible and check_mode:
     if module.check_mode:
         db_connection.rollback()
@@ -568,6 +616,7 @@ def main():
         start=data.start_value,
         cycle=data.cycle,
         owner=data.owner,
+        comment=data.comment,
     )
 
     if module.params['state'] == 'present':
