@@ -325,6 +325,35 @@ def split_guc_list(value):
     return [element for element, dummy in scan_guc_list(value)]
 
 
+def normalize_log_min_messages(value):
+    """Return log_min_messages of type string as PostgreSQL stores it.
+
+    log_min_messages is a list of a default LEVEL and TYPE:LEVEL elements.
+    PostgreSQL check_log_min_messages() in src/backend/utils/error/elog.c
+    splits it with SplitGUCList(), puts the default level first, sorts the
+    other elements with strcmp() and joins them with ", ", keeping the case:
+    'checkpointer:debug1,warning' becomes 'warning, checkpointer:debug1'.
+
+    A value that PostgreSQL rejects for its list syntax is returned unchanged,
+    so it never matches the stored value and ALTER SYSTEM reports the error:
+    a syntax error, an empty element, or a comma inside double quotes, as
+    no level or process type contains a comma.
+    """
+    try:
+        pairs = scan_guc_list(value)
+    except ValueError:
+        return value
+
+    # scan_guc_list() drops empty elements and keeps commas inside double
+    # quotes: a valid value has exactly one comma between two elements
+    if value.count(',') != len(pairs) - 1:
+        return value
+
+    elements = sorted((element for element, dummy in pairs),
+                      key=lambda element: (':' in element, element))
+    return ', '.join(elements)
+
+
 def check_pg_version(module, pg_ver):
     if pg_ver < PG_SUPPORTED_VER:
         msg = ("PostgreSQL version %s is supported, but %s is used. "
@@ -448,6 +477,11 @@ class ValueString():
             except ValueError as e:
                 module.fail_json(msg="Cannot split the value of %s into list elements: %s. "
                                      "Value: %r" % (param_name, to_native(e), value))
+
+        # log_min_messages is of type enum before PostgreSQL 19
+        # and a list of type string since then
+        if param_name.lower() == 'log_min_messages':
+            return normalize_log_min_messages(value)
 
         return value
 

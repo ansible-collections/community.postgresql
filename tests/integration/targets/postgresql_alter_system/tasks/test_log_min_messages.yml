@@ -1,0 +1,137 @@
+####################################################################
+# WARNING: These are designed specifically for Ansible tests       #
+# and should not be used as examples of how to write Ansible roles #
+####################################################################
+
+# log_min_messages is a list of type string where PostgreSQL supports
+# levels per process type (TYPE:LEVEL). PostgreSQL stores it with the
+# default level first, the other elements sorted and ", " between them.
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: postgres
+
+  block:
+  - name: Read the type and the setting of log_min_messages
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT vartype, setting FROM pg_catalog.pg_settings WHERE name = 'log_min_messages'"
+    register: original
+
+  - name: Test log_min_messages of type string
+    when: original.query_result[0]["vartype"] == "string"
+    block:
+    - name: Set log_min_messages with the elements in another order in check mode
+      <<: *task_parameters
+      check_mode: true
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: log_min_messages
+        value: checkpointer:debug1,warning
+
+    - name: Check the result
+      assert:
+        that:
+        - result is changed
+        - result.executed_queries == ["ALTER SYSTEM SET \"log_min_messages\" = 'checkpointer:debug1,warning'", "SELECT pg_reload_conf()"]
+
+    - name: Read the setting after check mode
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_min_messages'"
+
+    - name: Check nothing has changed
+      assert:
+        that:
+        - result.query_result[0]["setting"] == original.query_result[0]["setting"]
+
+    - name: Set log_min_messages with the elements in another order
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: log_min_messages
+        value: checkpointer:debug1,warning
+
+    - name: Check the result
+      assert:
+        that:
+        - result is changed
+        - result["diff"]["before"]["setting"] == original.query_result[0]["setting"]
+        - result["diff"]["after"]["setting"] == "warning, checkpointer:debug1"
+
+    - name: Read the setting
+      <<: *task_parameters
+      postgresql_query:
+        <<: *pg_parameters
+        query: "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_min_messages'"
+
+    - name: Check the setting as PostgreSQL stores it
+      assert:
+        that:
+        - result.query_result[0]["setting"] == "warning, checkpointer:debug1"
+
+    - name: Set the same value again
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: log_min_messages
+        value: checkpointer:debug1,warning
+
+    - name: Check idempotence
+      assert:
+        that:
+        - result is not changed
+        - result.executed_queries == []
+
+    - name: Set the value as PostgreSQL stores it
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: log_min_messages
+        value: warning, checkpointer:debug1
+
+    - name: Check idempotence
+      assert:
+        that:
+        - result is not changed
+        - result.executed_queries == []
+
+    - name: Set the stored value as one element within double quotes
+      <<: *task_parameters
+      ignore_errors: true
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: log_min_messages
+        value: '"warning, checkpointer:debug1"'
+
+    - name: Check PostgreSQL rejects it
+      assert:
+        that:
+        - result is failed
+
+    - name: Set another level for the process type
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: log_min_messages
+        value: warning,checkpointer:debug2
+
+    - name: Check the result
+      assert:
+        that:
+        - result is changed
+        - result["diff"]["after"]["setting"] == "warning, checkpointer:debug2"
+
+    always:
+    - name: Reset log_min_messages
+      <<: *task_parameters
+      postgresql_alter_system:
+        <<: *pg_parameters
+        param: log_min_messages
+        value: _RESET

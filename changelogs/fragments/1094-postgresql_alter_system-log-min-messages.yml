@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_alter_system - compared ``log_min_messages`` on PostgreSQL 19 and later as PostgreSQL stores it, with the default level first and the ``TYPE:LEVEL`` elements sorted and separated by ``, ``, so a value such as ``warning,checkpointer:debug1`` no longer reported a change on every run (https://github.com/ansible-collections/community.postgresql/pull/1094).
