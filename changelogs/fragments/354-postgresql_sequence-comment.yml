@@ -1,0 +1,4 @@
+minor_changes:
+  - postgresql_sequence - add the ``comment`` argument to set, change or reset the comment of a sequence, and return the sequence's comment (https://github.com/ansible-collections/community.postgresql/issues/354).
+bugfixes:
+  - postgresql_sequence - read the sequence's owner and other details from the sequence in the given schema only. When a sequence with the same name existed in another schema, the module could read that one instead (https://github.com/ansible-collections/community.postgresql/issues/354).
