@@ -1,0 +1,2 @@
+minor_changes:
+  - postgresql_alter_system - used ``ALTER SYSTEM SET param = NULL`` on PostgreSQL 19 and later to set a list parameter with the GUC_LIST_QUOTE flag to an empty list when the value is empty, so an empty value was accepted there also for ``shared_preload_libraries``, ``session_preload_libraries``, ``local_preload_libraries`` and ``unix_socket_directories`` (https://github.com/ansible-collections/community.postgresql/pull/1095).

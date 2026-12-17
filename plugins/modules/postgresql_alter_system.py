@@ -42,10 +42,14 @@ options:
     - Use V(_RESET) to run the C(ALTER SYSTEM RESET param) which will remove
       a corresponding entry from C(postgresql.auto.conf). Always returns C(changed=True).
     - For boolean parameters, pass the V("on") or V("off") string.
-    - An empty value is not supported for C(shared_preload_libraries), C(session_preload_libraries),
-      C(local_preload_libraries) and C(unix_socket_directories). PostgreSQL stores it as one element
-      with an empty name, so it fails to start or to accept new connections. Use V(_RESET) instead.
-      Other list parameters, such as C(search_path) or C(temp_tablespaces), accept an empty value.
+    - On PostgreSQL 19 and later, an empty value sets a list parameter with the GUC_LIST_QUOTE flag,
+      such as C(search_path) or C(shared_preload_libraries), to an empty list with
+      C(ALTER SYSTEM SET param = NULL).
+    - On earlier versions, an empty value is not supported for C(shared_preload_libraries),
+      C(session_preload_libraries), C(local_preload_libraries) and C(unix_socket_directories).
+      PostgreSQL stores it as one element with an empty name, so it fails to start or to accept
+      new connections. Use V(_RESET) instead. Other list parameters, such as C(search_path) or
+      C(temp_tablespaces), accept an empty value.
     - For list parameters with the GUC_LIST_QUOTE flag, separate the elements with commas.
       Enclose an element that contains a comma in double quotes, for example V("a,b", c).
       Text inside double quotes, spaces included, is kept as it is, and two double quotes
@@ -333,12 +337,17 @@ def check_pg_version(module, pg_ver):
         module.warn(msg)
 
 
-# ALTER SYSTEM SET stores an empty string for a GUC_LIST_QUOTE parameter as '""',
-# i.e. a list with one element whose name is empty. For these parameters PostgreSQL
-# then fails to start (shared_preload_libraries, unix_socket_directories) or to
-# accept new connections (session_preload_libraries, local_preload_libraries).
-# For the other GUC_LIST_QUOTE parameters the empty name matches nothing,
-# so '""' works as an empty list, e.g. search_path = '' for secure schema usage.
+# PostgreSQL 19 and later set a list parameter to an empty list with
+# ALTER SYSTEM SET param = NULL, which stores param = ''.
+PG_EMPTY_LIST_NULL_VER = 190000
+
+# Before PostgreSQL 19, ALTER SYSTEM SET stores an empty string for a GUC_LIST_QUOTE
+# parameter as '""', i.e. a list with one element whose name is empty. For these
+# parameters PostgreSQL then fails to start (shared_preload_libraries,
+# unix_socket_directories) or to accept new connections (session_preload_libraries,
+# local_preload_libraries). For the other GUC_LIST_QUOTE parameters the empty name
+# matches nothing, so '""' works as an empty list, e.g. search_path = '' for secure
+# schema usage.
 PARAMETERS_EMPTY_LIST_UNSAFE = (
     'local_preload_libraries',
     'session_preload_libraries',
@@ -363,17 +372,22 @@ def check_problematic_params(module, param, value):
             raise ValueError("an element without double quotes contains a line break; "
                              "separate the elements with commas or enclose "
                              "the element in double quotes")
-        is_empty = not pairs
     except ValueError as e:
         module.fail_json(msg="Cannot split the value of %s into list elements: %s." % (param, to_native(e)))
-    else:
-        if is_empty and param in PARAMETERS_EMPTY_LIST_UNSAFE:
-            msg = ("Due to a PostgreSQL bug in resetting %s "
-                   "with ALTER SYSTEM SET, setting it as an empty string "
-                   "is not supported by the module to avoid crashes. "
-                   "Use `value: _RESET` instead. "
-                   "If you think the bug has been fixed, please let us know." % param)
-            module.fail_json(msg=msg)
+
+
+def check_empty_list(module, param, value, pg_ver):
+    # The check needs the server version, so it runs after connecting.
+    # check_problematic_params() has already rejected values that cannot be split.
+    if pg_ver >= PG_EMPTY_LIST_NULL_VER or param not in PARAMETERS_EMPTY_LIST_UNSAFE:
+        return
+
+    if not split_guc_list(value):
+        msg = ("Due to a PostgreSQL bug in resetting %s "
+               "with ALTER SYSTEM SET, setting it as an empty string "
+               "is not supported by the module before PostgreSQL 19 to avoid crashes. "
+               "Use `value: _RESET` instead." % param)
+        module.fail_json(msg=msg)
 
 # Andersson007 originally used ABC, but it turned out that
 # Python 2.7 does not support it. As of 2025-03-27 it's still
@@ -964,10 +978,14 @@ class PgParam():
         if param_is_guc_list_quote(self.pg_ver, self.name):
             # PostgreSQL quotes each element of these parameters as an identifier
             # when it stores the value, so each element is a separate literal:
-            # 'one, "two"' -> 'one','two'. An empty list is passed as '',
-            # which PostgreSQL stores as '""'.
-            elements = split_guc_list(value) or ['']
-            sql_value = ','.join(pg_quote_literal(elem) for elem in elements)
+            # 'one, "two"' -> 'one','two'.
+            elements = split_guc_list(value)
+            if not elements and self.pg_ver >= PG_EMPTY_LIST_NULL_VER:
+                sql_value = 'NULL'
+            else:
+                # Before PostgreSQL 19 an empty list is passed as '',
+                # which PostgreSQL stores as '""'
+                sql_value = ','.join(pg_quote_literal(elem) for elem in elements or [''])
 
         elif self.pg_ver >= 140000:
             # Any other value, including a list such as log_destination,
@@ -1090,6 +1108,8 @@ def main():
     # Get and check server version
     pg_ver = get_server_version(db_connection)
     check_pg_version(module, pg_ver)
+
+    check_empty_list(module, param, value, pg_ver)
 
     # We assume nothing has changed by default
     changed = False
