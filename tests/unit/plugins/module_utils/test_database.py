@@ -9,10 +9,12 @@ __metaclass__ = type
 
 import sys
 
+import pytest
+
 if sys.version_info[0] == 3:
-    from plugins.module_utils.database import check_input
+    from plugins.module_utils.database import check_input, pg_quote_literal
 elif sys.version_info[0] == 2:
-    from ansible_collections.community.postgresql.plugins.module_utils.database import check_input
+    from ansible_collections.community.postgresql.plugins.module_utils.database import check_input, pg_quote_literal
 
 
 def test_check_input(mocker):
@@ -23,6 +25,19 @@ def test_check_input(mocker):
     check_input(module, *dangerous_elements)
     module.fail_json.assert_called_once_with(msg="Passed input '%s' is potentially dangerous"
                                                  % ', '.join(dangerous_elements))
+
+
+@pytest.mark.parametrize('value,expected', [
+    ('', "''"),
+    ('plain', "'plain'"),
+    ("it's", "'it''s'"),
+    ("cp %p '/arch/%f'", "'cp %p ''/arch/%f'''"),
+    ('"double"', "'\"double\"'"),
+    ('C:\\arch', "E'C:\\\\arch'"),
+    ("a\\'b", "E'a\\\\''b'"),
+])
+def test_pg_quote_literal(value, expected):
+    assert pg_quote_literal(value) == expected
 
 
 def test_check_input_nested_inputs(mocker):
