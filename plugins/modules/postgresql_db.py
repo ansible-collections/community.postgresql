@@ -86,6 +86,10 @@ options:
     - Supported formats for dump and restore determined by target file format C(.sql) (plain), C(.tar) (tar), C(.pgc) (custom) and C(.dir) (directory)
       For the directory format which is supported since collection version 1.4.0.
     - "Restore program is selected by target file format: C(.tar), C(.pgc), and C(.dir) are handled by pg_restore, other with pgsql."
+    - With V(restore), the module reads which C(pg_dump) version made the dump and compares its major version
+      with the target server. If they differ, the module warns and goes on with the restore (added in collection version 5.2.0).
+      PostgreSQL does not guarantee that a dump loads into an older major version, and recommends making the dump
+      with the newer C(pg_dump) when moving to a newer major version.
     - "."
     type: str
     choices: [ absent, dump, present, restore ]
@@ -278,11 +282,21 @@ executed_commands:
 '''
 
 
+import bz2
+import gzip
 import os
+import re
 import subprocess
 import tempfile
 import traceback
+import zlib
 from shlex import quote as shlex_quote
+
+try:
+    import lzma
+    HAS_LZMA = True
+except ImportError:
+    HAS_LZMA = False
 
 from ansible.module_utils.common.text.converters import to_native
 from ansible.module_utils.basic import AnsibleModule
@@ -678,6 +692,158 @@ def db_restore(module, target, target_opts="",
     return do_with_password(module, cmd, password)
 
 
+# The plain format writes these lines at the top of the dump;
+# "pg_restore --list" prints them for the custom, tar and directory formats.
+PG_DUMP_VERSION_RE = re.compile(r'Dumped by pg_dump version:? +(\S+)')
+
+# How many lines of a plain dump to read when looking for its header.
+PLAIN_DUMP_HEADER_LINES = 30
+
+# Errors that reading a damaged dump can raise. zlib.error (gzip) and
+# lzma.LZMAError (xz) do not inherit OSError.
+DUMP_READ_ERRORS = (IOError, OSError, EOFError, ValueError, zlib.error)
+if HAS_LZMA:
+    DUMP_READ_ERRORS += (lzma.LZMAError,)
+
+
+def pg_major_version_from_num(version_num):
+    """Return the major version of a server_version_num value as a tuple.
+
+    For example, 170004 gives (17,) and 90624 gives (9, 6).
+    """
+    if version_num >= 100000:
+        return (version_num // 10000,)
+    return (version_num // 10000, version_num // 100 % 100)
+
+
+def pg_major_version_from_str(version):
+    """Return the major version of a version string such as "17.4", "18beta1"
+    or "9.6.24" as a tuple, or None if it cannot be read.
+    """
+    match = re.match(r'(\d+)(?:\.(\d+))?', version)
+    if not match:
+        return None
+    major = int(match.group(1))
+    if major >= 10:
+        return (major,)
+    if match.group(2) is None:
+        return None
+    return (major, int(match.group(2)))
+
+
+def format_major_version(major):
+    return '.'.join(str(part) for part in major)
+
+
+def get_dump_pg_dump_version(module, target):
+    """Return the pg_dump version recorded in the dump file, or None.
+
+    The plain format (also compressed) has it in a comment at the top of
+    the file. For the custom, tar and directory formats, it is read from
+    the output of "pg_restore --list", which does not connect to a server.
+    """
+    ext = os.path.splitext(target)[-1]
+
+    if ext in ('.tar', '.pgc', '.dir'):
+        pg_restore = module.get_bin_path('pg_restore')
+        if not pg_restore:
+            return None
+        rc, stdout, dummy = module.run_command([pg_restore, '--list', target])
+        if rc != 0:
+            return None
+        match = PG_DUMP_VERSION_RE.search(stdout)
+        return match.group(1) if match else None
+
+    if ext == '.gz':
+        opener = gzip.open
+    elif ext == '.bz2':
+        opener = bz2.BZ2File
+    elif ext == '.xz':
+        if not HAS_LZMA:
+            return None
+        opener = lzma.open
+    else:
+        opener = open
+
+    try:
+        with opener(target, 'rb') as dump:
+            for dummy in range(PLAIN_DUMP_HEADER_LINES):
+                line = dump.readline(4096)
+                if not line:
+                    break
+                match = PG_DUMP_VERSION_RE.search(to_native(line, errors='replace'))
+                if match:
+                    return match.group(1)
+    except DUMP_READ_ERRORS:
+        # A file that cannot be read is reported by the restore itself.
+        pass
+    return None
+
+
+def get_restore_server_version(module, db=None, user=None, password=None,
+                               host=None, port=None, **kw):
+    """Return server_version_num of the server the restore connects to, or None.
+
+    It connects with psql and the same login options as the restore, so it
+    needs no Python driver, the same as the restore.
+    """
+    psql = module.get_bin_path('psql')
+    if not psql:
+        return None
+    # --no-password: fail instead of waiting for a password prompt.
+    cmd = [psql, '--no-psqlrc', '--no-password', '--tuples-only', '--no-align',
+           '--command=SHOW server_version_num']
+    if db:
+        cmd.append('--dbname={0}'.format(db))
+    if host:
+        cmd.append('--host={0}'.format(host))
+    if port:
+        cmd.append('--port={0}'.format(port))
+    if user:
+        cmd.append('--username={0}'.format(user))
+    env = {}
+    if password:
+        env = {"PGPASSWORD": password}
+    rc, stdout, dummy = module.run_command(cmd, environ_update=env)
+    if rc != 0:
+        return None
+    try:
+        return int(stdout.strip())
+    except ValueError:
+        return None
+
+
+def warn_on_dump_version_mismatch(module, target, db=None, **conn_params):
+    """Warn when the dump was made by a pg_dump of another major version
+    than the target server. The restore goes ahead in any case.
+    """
+    dump_version = get_dump_pg_dump_version(module, target)
+    if dump_version is None:
+        return
+    dump_major = pg_major_version_from_str(dump_version)
+    if dump_major is None:
+        return
+
+    server_version = get_restore_server_version(module, db=db, **conn_params)
+    if server_version is None:
+        return
+    server_major = pg_major_version_from_num(server_version)
+
+    if dump_major > server_major:
+        module.warn(
+            'The dump {0} was made by pg_dump {1}, which is newer than the target '
+            'server (PostgreSQL {2}). PostgreSQL does not guarantee that a dump '
+            'loads into an older major version, so the restore may fail or be '
+            'incomplete.'.format(target, dump_version, format_major_version(server_major)))
+    elif dump_major < server_major:
+        module.warn(
+            'The dump {0} was made by pg_dump {1}, which is older than the target '
+            'server (PostgreSQL {2}). To move a database to a newer major version, '
+            'PostgreSQL recommends making the dump with the newer pg_dump; a dump '
+            'made by an older pg_dump may not restore cleanly.'.format(
+                target, dump_version, format_major_version(server_major)))
+
+
 def login_flags(db, host, port, user, db_prefix=True):
     """
     returns a list of connection argument strings each prefixed
@@ -814,6 +980,10 @@ def main():
                 changed = not db_matches(cursor, db, owner, template, encoding, lc_collate, lc_ctype,
                                          icu_locale, locale_provider, conn_limit, tablespace, comment)
 
+            elif state == "restore":
+                conn_params = get_conn_params(module, module.params, warn_db_default=False)
+                warn_on_dump_version_mismatch(module, target, db=db, **conn_params)
+
             module.exit_json(changed=changed, db=db, executed_commands=executed_commands)
 
         # Handle real mode
@@ -841,6 +1011,7 @@ def main():
                     module, target, target_opts, db, dump_extra_args, session_role=session_role, **conn_params
                 )
             else:
+                warn_on_dump_version_mismatch(module, target, db=db, **conn_params)
                 rc, stdout, stderr, cmd = method(
                     module, target, target_opts, db, session_role=session_role, **conn_params
                 )

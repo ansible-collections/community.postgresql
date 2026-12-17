@@ -1,0 +1,3 @@
+minor_changes:
+  - postgresql_db - with ``state=restore``, warn when the dump was made by a ``pg_dump`` of another major version
+    than the target server. The restore still runs (https://github.com/ansible-collections/community.postgresql/issues/866).

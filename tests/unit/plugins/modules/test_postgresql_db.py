@@ -174,3 +174,186 @@ def test_db_restore_sql_quotes_target(mocker):
 
     cmd = module.run_command.call_args[0][0]
     assert shlex.split(cmd) == ["/usr/bin/psql", "--dbname=test", "--file=/tmp/my dump.sql"]
+
+
+PLAIN_DUMP_HEADER = (
+    b"--\n"
+    b"-- PostgreSQL database dump\n"
+    b"--\n"
+    b"\n"
+    b"\\restrict abc123\n"
+    b"\n"
+    b"-- Dumped from database version 14.12\n"
+    b"-- Dumped by pg_dump version 17.4 (Debian 17.4-1.pgdg120+2)\n"
+    b"\n"
+    b"SET statement_timeout = 0;\n"
+)
+
+PG_RESTORE_LIST = (
+    ";\n"
+    "; Archive created at 2026-12-13 22:43:29 UTC\n"
+    ";     dbname: acme\n"
+    ";     Format: CUSTOM\n"
+    ";     Dumped from database version: 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)\n"
+    ";     Dumped by pg_dump version: 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)\n"
+    ";\n"
+)
+
+
+@pytest.mark.parametrize("version, expected", [
+    ("17.4", (17,)),
+    ("18beta1", (18,)),
+    ("10.23", (10,)),
+    ("9.6.24", (9, 6)),
+    ("9", None),
+    ("unknown", None),
+])
+def test_pg_major_version_from_str(version, expected):
+    assert postgresql_db.pg_major_version_from_str(version) == expected
+
+
+@pytest.mark.parametrize("version_num, expected", [
+    (170004, (17,)),
+    (100000, (10,)),
+    (90624, (9, 6)),
+])
+def test_pg_major_version_from_num(version_num, expected):
+    assert postgresql_db.pg_major_version_from_num(version_num) == expected
+
+
+@pytest.mark.parametrize("ext, module_name", [
+    (".sql", None), (".sql.gz", "gzip"), (".sql.bz2", "bz2"), (".sql.xz", "lzma")])
+def test_get_dump_pg_dump_version_plain(mocker, tmp_path, ext, module_name):
+    data = PLAIN_DUMP_HEADER
+    if module_name:
+        data = __import__(module_name).compress(data)
+    target = tmp_path / ("dump" + ext)
+    target.write_bytes(data)
+    module = mocker.MagicMock()
+
+    assert postgresql_db.get_dump_pg_dump_version(module, str(target)) == "17.4"
+    assert module.run_command.call_count == 0
+
+
+def test_get_dump_pg_dump_version_plain_without_header(mocker, tmp_path):
+    target = tmp_path / "dump.sql"
+    target.write_bytes(b"CREATE TABLE t (i int);\n")
+    module = mocker.MagicMock()
+
+    assert postgresql_db.get_dump_pg_dump_version(module, str(target)) is None
+
+
+def test_get_dump_pg_dump_version_unreadable(mocker, tmp_path):
+    module = mocker.MagicMock()
+    assert postgresql_db.get_dump_pg_dump_version(module, str(tmp_path / "missing.sql")) is None
+
+    target = tmp_path / "dump.sql.gz"
+    target.write_bytes(b"not compressed")
+    assert postgresql_db.get_dump_pg_dump_version(module, str(target)) is None
+
+
+def _damage(data, start):
+    """Flip every byte of data from start on, leaving the format header."""
+    return data[:start] + bytes(bytearray(b ^ 0xFF for b in bytearray(data[start:])))
+
+
+@pytest.mark.parametrize("ext, module_name, error_module, error_class", [
+    (".sql.gz", "gzip", "zlib", "error"), (".sql.xz", "lzma", "lzma", "LZMAError")])
+def test_get_dump_pg_dump_version_damaged(mocker, tmp_path, ext, module_name, error_module, error_class):
+    compressor = pytest.importorskip(module_name)
+    data = compressor.compress(PLAIN_DUMP_HEADER)
+    # Keep the gzip header (10 bytes) or the xz stream header (12 bytes) and
+    # damage one compressed block, so the error comes from decompressing.
+    if module_name == "gzip":
+        data = _damage(data, 10)
+    else:
+        data = data[:20] + _damage(data[20:21], 0) + data[21:]
+    target = tmp_path / ("dump" + ext)
+    target.write_bytes(data)
+
+    # The damaged file raises an error that does not inherit OSError.
+    with pytest.raises(getattr(__import__(error_module), error_class)):
+        with compressor.open(str(target), "rb") as dump:
+            dump.readline(4096)
+
+    module = mocker.MagicMock()
+    assert postgresql_db.get_dump_pg_dump_version(module, str(target)) is None
+
+
+@pytest.mark.parametrize("ext", [".pgc", ".tar", ".dir"])
+def test_get_dump_pg_dump_version_archive(mocker, ext):
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
+    module.run_command.return_value = (0, PG_RESTORE_LIST, "")
+
+    target = "/backups/acme" + ext
+    assert postgresql_db.get_dump_pg_dump_version(module, target) == "16.15"
+    # No shell, and no connection options: pg_restore only reads the file.
+    module.run_command.assert_called_once_with(["/usr/bin/pg_restore", "--list", target])
+
+
+def test_get_dump_pg_dump_version_archive_unreadable(mocker):
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
+    module.run_command.return_value = (1, "", "pg_restore: error: unsupported version (1.16) in file header")
+
+    assert postgresql_db.get_dump_pg_dump_version(module, "/backups/acme.pgc") is None
+
+
+def test_get_restore_server_version(mocker):
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
+    module.run_command.return_value = (0, "170004\n", "")
+
+    version = postgresql_db.get_restore_server_version(
+        module, db="acme", user="admin", password="secret", host="db1", port=5433, sslmode="require")
+    assert version == 170004
+    cmd = module.run_command.call_args[0][0]
+    assert cmd == ["/usr/bin/psql", "--no-psqlrc", "--no-password", "--tuples-only", "--no-align",
+                   "--command=SHOW server_version_num", "--dbname=acme",
+                   "--host=db1", "--port=5433", "--username=admin"]
+    assert module.run_command.call_args[1]["environ_update"] == {"PGPASSWORD": "secret"}
+
+
+def test_get_restore_server_version_connection_fails(mocker):
+    module = mocker.MagicMock()
+    module.get_bin_path.side_effect = lambda name, required=False: "/usr/bin/" + name
+    module.run_command.return_value = (2, "", "psql: error: connection refused")
+
+    assert postgresql_db.get_restore_server_version(module, db="acme") is None
+
+
+def _warnings(mocker, dump_version, server_version):
+    module = mocker.MagicMock()
+    mocker.patch.object(postgresql_db, "get_dump_pg_dump_version", return_value=dump_version)
+    server = mocker.patch.object(postgresql_db, "get_restore_server_version", return_value=server_version)
+    postgresql_db.warn_on_dump_version_mismatch(module, "/backups/acme.sql", db="acme", user="admin")
+    return [c[0][0] for c in module.warn.call_args_list], server
+
+
+def test_warn_dump_newer_than_server(mocker):
+    warnings, dummy = _warnings(mocker, "17.4", 150008)
+    assert len(warnings) == 1
+    assert "pg_dump 17.4, which is newer than the target server (PostgreSQL 15)" in warnings[0]
+
+
+def test_warn_dump_older_than_server(mocker):
+    warnings, dummy = _warnings(mocker, "9.6.24", 160015)
+    assert len(warnings) == 1
+    assert "pg_dump 9.6.24, which is older than the target server (PostgreSQL 16)" in warnings[0]
+
+
+def test_no_warning_same_major_version(mocker):
+    warnings, server = _warnings(mocker, "16.2", 160015)
+    assert warnings == []
+    server.assert_called_once_with(mocker.ANY, db="acme", user="admin")
+
+
+@pytest.mark.parametrize("dump_version, server_version", [
+    (None, 160015), ("unknown", 160015), ("17.4", None)])
+def test_no_warning_when_version_unknown(mocker, dump_version, server_version):
+    warnings, server = _warnings(mocker, dump_version, server_version)
+    assert warnings == []
+    if dump_version is None:
+        # The server is not asked when the dump does not tell its version.
+        assert server.call_count == 0
