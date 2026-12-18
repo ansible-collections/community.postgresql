@@ -25,7 +25,7 @@ options:
   state:
     description:
     - The table state. I(state=absent) is mutually exclusive with I(tablespace), I(owner), I(unlogged),
-      I(like), I(including), I(columns), I(truncate), and I(storage_params).
+      I(like), I(including), I(columns), I(truncate), I(storage_params), and I(comment).
     type: str
     default: present
     choices: [ absent, present ]
@@ -64,7 +64,7 @@ options:
   truncate:
     description:
     - Truncate a table. Mutually exclusive with I(tablespace), I(owner), I(unlogged),
-      I(like), I(including), I(columns), and I(storage_params).
+      I(like), I(including), I(columns), I(storage_params), and I(comment).
     type: bool
     default: false
   storage_params:
@@ -91,6 +91,13 @@ options:
       Used with I(state=absent) only.
     type: bool
     default: false
+  comment:
+    description:
+    - Sets a comment on the table.
+    - To reset the comment, pass an empty string.
+    - If not set, the comment of an existing table is left unchanged.
+    type: str
+    version_added: '5.2.0'
   trust_input:
     description:
     - If C(false), check whether values of parameters are potentially dangerous.
@@ -205,6 +212,17 @@ EXAMPLES = r'''
     state: absent
     cascade: true
 
+- name: Create table foo with a comment
+  community.postgresql.postgresql_table:
+    name: foo
+    columns: id int
+    comment: Orders imported from the old system
+
+- name: Remove the comment from table foo
+  community.postgresql.postgresql_table:
+    name: foo
+    comment: ''
+
 - name: Create table with composite primary key
   community.postgresql.postgresql_table:
     name: composite_pk_table
@@ -245,6 +263,12 @@ storage_params:
   returned: success
   type: list
   sample: [ "fillfactor=100", "autovacuum_analyze_threshold=1" ]
+comment:
+  description: Table comment. An empty string if the table has no comment.
+  returned: success
+  type: str
+  sample: 'Orders imported from the old system'
+  version_added: '5.2.0'
 '''
 
 from ansible.module_utils.basic import AnsibleModule
@@ -277,6 +301,7 @@ class Table(object):
             'tblspace': '',
             'storage_params': [],
             'unlogged': False,
+            'comment': '',
         }
         self.exists = False
         self.__exists_in_db()
@@ -295,7 +320,8 @@ class Table(object):
             schema = 'public'
             tblname = self.name
 
-        query = ("SELECT t.tableowner, t.tablespace, c.reloptions, c.relpersistence "
+        query = ("SELECT t.tableowner, t.tablespace, c.reloptions, c.relpersistence, "
+                 "pg_catalog.obj_description(c.oid, 'pg_class') AS comment "
                  "FROM pg_tables AS t "
                  "INNER JOIN pg_class AS c ON  c.relname = t.tablename "
                  "INNER JOIN pg_namespace AS n ON t.schemaname = n.nspname AND c.relnamespace = n.oid "
@@ -310,6 +336,7 @@ class Table(object):
                 tblspace=res[0]["tablespace"] if res[0]["tablespace"] else '',
                 storage_params=res[0]["reloptions"] if res[0]["reloptions"] else [],
                 unlogged=res[0]["relpersistence"] == 'u',
+                comment=res[0]["comment"] or '',
             )
 
             return True
@@ -471,6 +498,13 @@ class Table(object):
         query = "ALTER TABLE %s SET (%s)" % (pg_quote_identifier(self.name, 'table'), params)
         return exec_sql(self, query, return_bool=True)
 
+    def set_comment(self, comment):
+        # The statement takes the comment as a parameter, so a per cent sign in
+        # the table or schema name must be doubled.
+        name = pg_quote_identifier(self.name, 'table').replace('%', '%%')
+        query = 'COMMENT ON TABLE %s IS %%(comment)s' % name
+        return exec_sql(self, query, query_params={'comment': comment}, return_bool=True)
+
 
 # ===========================================
 # Module execution.
@@ -494,6 +528,7 @@ def main():
         session_role=dict(type='str'),
         cascade=dict(type='bool', default=False),
         trust_input=dict(type='bool', default=True),
+        comment=dict(type='str'),
     )
     module = AnsibleModule(
         argument_spec=argument_spec,
@@ -513,25 +548,27 @@ def main():
     cascade = module.params['cascade']
     session_role = module.params['session_role']
     trust_input = module.params['trust_input']
+    comment = module.params['comment']
 
     if not trust_input:
         # Check input for potentially dangerous elements:
         check_input(module, table, tablespace, owner, like, including,
-                    storage_params, columns, session_role)
+                    storage_params, columns, session_role, comment)
 
     if state == 'present' and cascade:
         module.warn("cascade=true is ignored when state=present")
 
     # Check mutual exclusive parameters:
-    if state == 'absent' and (truncate or columns or tablespace or like or storage_params or unlogged is not None or owner or including):
+    comment_set = comment is not None
+    if state == 'absent' and (truncate or columns or tablespace or like or storage_params or unlogged is not None or owner or including or comment_set):
         module.fail_json(msg="%s: state=absent is mutually exclusive with: "
                              "truncate, columns, tablespace, "
-                             "including, like, storage_params, unlogged, owner" % table)
+                             "including, like, storage_params, unlogged, owner, comment" % table)
 
-    if truncate and (columns or like or unlogged is not None or storage_params or owner or tablespace or including):
+    if truncate and (columns or like or unlogged is not None or storage_params or owner or tablespace or including or comment_set):
         module.fail_json(msg="%s: truncate is mutually exclusive with: "
                              "columns, like, unlogged, including, "
-                             "storage_params, owner, tablespace" % table)
+                             "storage_params, owner, tablespace, comment" % table)
 
     if like and columns:
         module.fail_json(msg="%s: like and columns params are mutually exclusive" % table)
@@ -566,6 +603,7 @@ def main():
             owner=table_obj.info['owner'],
             tablespace=table_obj.info['tblspace'],
             storage_params=table_obj.info['storage_params'],
+            comment=table_obj.info['comment'],
         )
 
     if state == 'absent':
@@ -581,6 +619,10 @@ def main():
     elif state == 'present' and like:
         changed = table_obj.create_like(like, including, tablespace,
                                         unlogged, storage_params)
+
+    if state == 'present' and not truncate and comment is not None:
+        if comment != table_obj.info['comment']:
+            changed = table_obj.set_comment(comment) or changed
 
     if changed:
         if module.check_mode:
@@ -598,6 +640,7 @@ def main():
                 owner=table_obj.info['owner'],
                 tablespace=table_obj.info['tblspace'],
                 storage_params=table_obj.info['storage_params'],
+                comment=table_obj.info['comment'],
             )
         else:
             # We just change the table state here

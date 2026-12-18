@@ -1,0 +1,240 @@
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+####################################################################
+# The comment argument sets, changes and resets the comment of a   #
+# table, and is idempotent.                                        #
+####################################################################
+
+- name: postgresql_table - comment
+  become_user: "{{ pg_user }}"
+  become: true
+  vars:
+    task_parameters: &task_parameters
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: "{{ pg_user }}"
+      login_db: postgres
+    comment_query: >-
+      SELECT obj_description('tbl_comment_schema.comment_tbl'::regclass, 'pg_class') AS comment
+  block:
+
+  - name: postgresql_table - create a schema for the comment tests
+    postgresql_schema:
+      <<: *pg_parameters
+      name: tbl_comment_schema
+
+  - name: postgresql_table - create a table with a comment in check mode
+    <<: *task_parameters
+    check_mode: true
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      columns: id int
+      comment: Test table 1
+
+  - assert:
+      that:
+      - result is changed
+
+  - name: postgresql_table - the table was not created in check mode
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "SELECT 1 FROM pg_tables WHERE schemaname = 'tbl_comment_schema' AND tablename = 'comment_tbl'"
+
+  - assert:
+      that:
+      - result.rowcount == 0
+
+  - name: postgresql_table - create a table with a comment
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      columns: id int
+      comment: Test table 1
+
+  - assert:
+      that:
+      - result is changed
+      - result.comment == 'Test table 1'
+      - result.queries == ['CREATE TABLE "tbl_comment_schema"."comment_tbl" (id int)', "COMMENT ON TABLE \"tbl_comment_schema\".\"comment_tbl\" IS 'Test table 1'"]
+
+  - name: postgresql_table - check the comment
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ comment_query }}"
+
+  - assert:
+      that:
+      - result.query_result[0]['comment'] == 'Test table 1'
+
+  - name: postgresql_table - set the same comment
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      comment: Test table 1
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
+  - name: postgresql_table - change the comment in check mode
+    <<: *task_parameters
+    check_mode: true
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      comment: Test table 2
+
+  - assert:
+      that:
+      - result is changed
+
+  - name: postgresql_table - check mode did not change the comment
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ comment_query }}"
+
+  - assert:
+      that:
+      - result.query_result[0]['comment'] == 'Test table 1'
+
+  - name: postgresql_table - change the comment
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      comment: Test table 2
+
+  - assert:
+      that:
+      - result is changed
+      - result.comment == 'Test table 2'
+
+  - name: postgresql_table - leave out the comment, the comment is kept
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+
+  - assert:
+      that:
+      - result is not changed
+      - result.comment == 'Test table 2'
+
+  - name: postgresql_table - reset the comment
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      comment: ''
+
+  - assert:
+      that:
+      - result is changed
+      - result.comment == ''
+
+  - name: postgresql_table - check the comment is gone
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: "{{ comment_query }}"
+
+  - assert:
+      that:
+      - result.query_result[0]['comment'] == None
+
+  - name: postgresql_table - reset the comment again
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      comment: ''
+
+  - assert:
+      that:
+      - result is not changed
+
+  - name: postgresql_table - create a table like another one with a comment
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_like_tbl
+      like: tbl_comment_schema.comment_tbl
+      comment: Like table
+
+  - assert:
+      that:
+      - result is changed
+      - result.comment == 'Like table'
+
+  - name: postgresql_table - create tables whose names contain a per cent sign
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: "tbl_comment_schema.{{ item }}"
+      columns: id int
+      comment: Per cent table
+    loop:
+    - 100%_rows
+    - '%(comment)s'
+
+  - assert:
+      that:
+      - result is changed
+
+  - name: postgresql_table - check the comments of those tables
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT obj_description(c.oid, 'pg_class') AS comment
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'tbl_comment_schema' AND c.relname IN ('100%_rows', '%(comment)s')
+
+  - assert:
+      that:
+      - result.rowcount == 2
+      - result.query_result | map(attribute='comment') | unique | list == ['Per cent table']
+
+  - name: postgresql_table - set the same comment on those tables
+    <<: *task_parameters
+    postgresql_table:
+      <<: *pg_parameters
+      name: "tbl_comment_schema.{{ item }}"
+      comment: Per cent table
+    loop:
+    - 100%_rows
+    - '%(comment)s'
+
+  - assert:
+      that:
+      - result is not changed
+
+  - name: postgresql_table - comment and state=absent are mutually exclusive
+    <<: *task_parameters
+    ignore_errors: true
+    postgresql_table:
+      <<: *pg_parameters
+      name: tbl_comment_schema.comment_tbl
+      state: absent
+      comment: Test table 3
+
+  - assert:
+      that:
+      - result is failed
+      - "'mutually exclusive' in result.msg"
+
+  always:
+
+  - name: postgresql_table - drop the schema of the comment tests
+    postgresql_schema:
+      <<: *pg_parameters
+      name: tbl_comment_schema
+      state: absent
+      cascade_drop: true
