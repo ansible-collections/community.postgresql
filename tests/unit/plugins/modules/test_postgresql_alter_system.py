@@ -12,6 +12,7 @@ from ansible_collections.community.postgresql.plugins.modules.postgresql_alter_s
     build_value_class,
     check_pg_version,
     check_problematic_params,
+    FILE_SETTING_QUERY,
     convert_ret_vals,
     normalize_bool_val,
     param_is_guc_list_quote,
@@ -701,7 +702,10 @@ def test_pg_param_set(m_ansible_module, m_pg_cursor, name, value, sql_name, sql_
     assert param.set(value) is True
     queries = ['ALTER SYSTEM SET %s = %s' % (sql_name, sql_value), 'SELECT pg_reload_conf()']
     assert postgresql_alter_system.executed_queries == queries
-    assert [call.args[0] for call in m_pg_cursor.execute.call_args_list] == ([] if check_mode else queries)
+    # The value set in the configuration files is read first (see test_pg_param_set_configured_value)
+    executed = [call.args[0] for call in m_pg_cursor.execute.call_args_list]
+    assert executed[0] == FILE_SETTING_QUERY
+    assert executed[1:] == ([] if check_mode else queries)
 
 
 @pytest.mark.parametrize('name,sql_name', [
@@ -829,7 +833,8 @@ def test_main_quoted_and_unquoted_names(mocker, m_pg_cursor, name, logical_name,
 
     metadata_calls = [call for call in m_pg_cursor.execute.call_args_list
                       if call.args[0].startswith('SELECT setting')]
-    assert len(metadata_calls) == 2
+    # pg_settings before and after; pg_file_settings when setting a value
+    assert len(metadata_calls) == (2 if value == '_RESET' else 3)
     assert all(call.args[1] == (logical_name,) for call in metadata_calls)
     query = ('ALTER SYSTEM RESET %s' % sql_name if value == '_RESET'
              else "ALTER SYSTEM SET %s = 'on'" % sql_name)
@@ -930,6 +935,137 @@ def test_pg_param_session_value_no_access(m_ansible_module, m_pg_cursor):
     assert 'source: user' in m_ansible_module.warn_msg
     assert param.init_value.normalized == 65536 * 1024
     assert param.set('64MB') is False
+
+
+def test_file_setting_query_ignores_name_case():
+    # pg_file_settings holds names as written in the file, e.g. "datestyle"
+    assert 'pg_catalog.lower(name) = pg_catalog.lower(%s)' in FILE_SETTING_QUERY
+
+
+@pytest.mark.parametrize('source', ['client', 'session'])
+def test_pg_param_session_value_mixed_case_name(m_ansible_module, m_pg_cursor, source):
+    # psycopg 3 connections run SET datestyle, so DateStyle has the session source
+    m_pg_cursor.fetchall.side_effect = [
+        [dict(setting='ISO, MDY', reset_val='ISO, MDY', unit=None, context='user', vartype='string',
+              boot_val='ISO, MDY', pending_restart=False, source=source)],
+        [{'setting': 'ISO, DMY'}],
+    ]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'DateStyle', 140000)
+
+    assert m_pg_cursor.execute.call_args[0] == (FILE_SETTING_QUERY, ('DateStyle',))
+    assert param.init_value.normalized == 'ISO, DMY'
+    assert param.set('ISO, DMY') is False
+
+
+def configured_attrs(setting, vartype, unit=None, boot_val=None, enumvals=None):
+    return dict(setting=setting, reset_val=setting, unit=unit, context='sighup', vartype=vartype,
+                enumvals=enumvals, boot_val=boot_val, pending_restart=False, source='configuration file')
+
+
+# pg_settings shows another form of the value set in the configuration files
+@pytest.mark.parametrize('name,attrs,configured,value', [
+    ('synchronous_commit', configured_attrs('on', 'enum', boot_val='on'), 'true', 'true'),
+    ('synchronous_commit', configured_attrs('off', 'enum', boot_val='on'), 'NO', 'no'),
+    ('archive_mode', configured_attrs('on', 'enum', boot_val='off'), '1', '1'),
+    ('client_min_messages', configured_attrs('debug2', 'enum', boot_val='notice'), 'debug', 'debug'),
+    ('wal_level', configured_attrs('replica', 'enum', boot_val='replica'), 'hot_standby', 'hot_standby'),
+    ('wal_compression', configured_attrs('zstd', 'enum', boot_val='off'), 'on', 'on'),
+    ('timing_clock_source', configured_attrs('auto (tsc)', 'enum', boot_val='auto'), 'auto', 'auto'),
+    ('DateStyle', configured_attrs('ISO, DMY', 'string', boot_val='ISO, MDY'), 'iso, dmy', 'iso, dmy'),
+    ('TimeZone', configured_attrs('Europe/Rome', 'string', boot_val='GMT'), 'europe/rome', 'europe/rome'),
+    ('TimeZone', configured_attrs('<+01>-01', 'string', boot_val='GMT'), '+1', '+1'),
+    ('cluster_name', configured_attrs('caf\\xc3\\xa9', 'string', boot_val=''), 'caf\u00e9', 'caf\u00e9'),
+    ('autovacuum_work_mem', configured_attrs('64', 'integer', 'kB', boot_val='-1'), '10', '10'),
+    ('wal_buffers', configured_attrs('4', 'integer', '8kB', boot_val='-1'), '2', '2'),
+    ('log_file_mode', configured_attrs('0640', 'integer', boot_val='384'), '416', '416'),
+    ('vacuum_cost_limit', configured_attrs('8', 'integer', boot_val='200'), '010', '010'),
+])
+def test_pg_param_set_configured_value(m_ansible_module, m_pg_cursor, name, attrs, configured, value):
+    m_pg_cursor.fetchall.side_effect = [[attrs], [{'setting': configured}]]
+    param = PgParam(m_ansible_module, m_pg_cursor, name, 190000)
+    m_pg_cursor.reset_mock()
+
+    assert param.set(value) is False
+    assert postgresql_alter_system.executed_queries == []
+    m_pg_cursor.execute.assert_called_once_with(FILE_SETTING_QUERY, (name,))
+
+
+# pg_settings shows the value of the socket, e.g. 0 on a Unix-domain socket
+@pytest.mark.parametrize('name', ['tcp_keepalives_idle', 'tcp_keepalives_interval',
+                                  'tcp_keepalives_count', 'tcp_user_timeout'])
+@pytest.mark.parametrize('configured,value,changed', [
+    ('60', '60', False),
+    ('60', '0', True),
+    ('0', '60', True),
+])
+def test_pg_param_connection_value_compares_with_file_value(m_ansible_module, m_pg_cursor, name, configured, value, changed):
+    m_ansible_module.check_mode = True
+    m_pg_cursor.fetchall.side_effect = [
+        [configured_attrs('0', 'integer', None, boot_val='0')],
+        [{'setting': configured}],
+        [{'setting': configured}],
+    ]
+    param = PgParam(m_ansible_module, m_pg_cursor, name, 190000)
+
+    assert m_pg_cursor.execute.call_args[0] == (FILE_SETTING_QUERY, (name,))
+    assert param.init_value.normalized == int(configured)
+    assert param.set(value) is changed
+
+
+def test_pg_param_connection_value_without_file_entry_uses_boot_val(m_ansible_module, m_pg_cursor):
+    m_pg_cursor.fetchall.side_effect = [[configured_attrs('7200', 'integer', 's', boot_val='0')], []]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'tcp_keepalives_idle', 190000)
+
+    assert param.init_value.normalized == 0
+
+
+# A value PostgreSQL computes is shown instead of the one set; without a file entry,
+# the default value applies
+@pytest.mark.parametrize('name,attrs,value', [
+    ('wal_buffers', configured_attrs('512', 'integer', '8kB', boot_val='-1'), '-1'),
+    ('transaction_buffers', configured_attrs('32', 'integer', '8kB', boot_val='0'), '0'),
+    ('io_max_concurrency', configured_attrs('64', 'integer', boot_val='-1'), '-1'),
+])
+def test_pg_param_set_computed_default(m_ansible_module, m_pg_cursor, name, attrs, value):
+    m_pg_cursor.fetchall.side_effect = [[dict(attrs, source='override')], []]
+    param = PgParam(m_ansible_module, m_pg_cursor, name, 190000)
+
+    assert param.set(value) is False
+    assert postgresql_alter_system.executed_queries == []
+
+
+@pytest.mark.parametrize('configured,value', [
+    ('true', 'off'),
+    ('true', 'local'),
+    ('on', 'true'),
+])
+def test_pg_param_set_configured_value_changed(m_ansible_module, m_pg_cursor, configured, value):
+    m_pg_cursor.fetchall.side_effect = [[configured_attrs('on', 'enum', boot_val='on')], [{'setting': configured}]]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'synchronous_commit', 190000)
+
+    assert param.set(value) is True
+    assert postgresql_alter_system.executed_queries[0] == "ALTER SYSTEM SET \"synchronous_commit\" = '%s'" % value
+
+
+def test_pg_param_set_configured_value_no_access(m_ansible_module, m_pg_cursor):
+    # Without access to pg_file_settings, the value pg_settings shows is used, without a warning
+    m_ansible_module.check_mode = True
+    m_pg_cursor.fetchall.side_effect = [[configured_attrs('on', 'enum', boot_val='on')], Exception('permission denied')]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'synchronous_commit', 190000)
+
+    assert param.set('true') is True
+    assert m_ansible_module.warn_msg is None
+    assert m_ansible_module.err_msg is None
+
+
+def test_pg_param_set_configured_value_unreadable(m_ansible_module, m_pg_cursor):
+    # A value written by hand that the module cannot read does not match and does not fail
+    m_ansible_module.check_mode = True
+    m_pg_cursor.fetchall.side_effect = [[configured_attrs('16', 'integer', boot_val='200')], [{'setting': '0x10'}]]
+    param = PgParam(m_ansible_module, m_pg_cursor, 'vacuum_cost_limit', 190000)
+
+    assert param.set('20') is True
+    assert m_ansible_module.err_msg is None
 
 
 @pytest.mark.parametrize('source', ['default', 'configuration file', 'command line'])
