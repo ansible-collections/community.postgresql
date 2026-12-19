@@ -1,0 +1,155 @@
+####################################################################
+# WARNING: These are designed specifically for Ansible tests       #
+# and should not be used as examples of how to write Ansible roles #
+####################################################################
+
+# pg_settings can show a value in another form than the one set with ALTER SYSTEM:
+# an enum alias as its canonical name, a string as PostgreSQL rewrites it,
+# a value PostgreSQL adjusts, or the value of the connection. The module must
+# compare the desired value with the configured one and report no change.
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: postgres
+    # shown: the value pg_settings shows when it is the same on every version
+    configured_value_cases:
+    - {param: synchronous_commit, value: 'true', other: 'off', shown: 'on'}
+    - {param: client_min_messages, value: debug, other: notice, shown: debug2}
+    - {param: DateStyle, value: 'iso, dmy', other: 'iso, mdy', shown: 'ISO, DMY'}
+    - {param: TimeZone, value: utc, other: GMT, shown: UTC}
+    - {param: log_timezone, value: utc, other: GMT, shown: UTC}
+    # PostgreSQL raises the value to its minimum: 64kB, 1MB on PostgreSQL 16
+    - {param: autovacuum_work_mem, value: '10', other: 2MB}
+    # 0 on a Unix-domain socket, the socket value on TCP
+    - {param: tcp_keepalives_idle, value: '61', other: '0'}
+    # The compression method: pglz before PostgreSQL 19, the best one built in since then
+    - {param: wal_compression, value: 'on', other: 'off'}
+    # PostgreSQL 19: shown as "auto (system)" or "auto (tsc)"
+    - {param: timing_clock_source, value: auto, other: system}
+
+  block:
+  - name: Read the parameters the server has
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT name FROM pg_catalog.pg_settings WHERE name = ANY(%s)
+      positional_args:
+      - "{{ configured_value_cases | map(attribute='param') | list }}"
+
+  - name: Keep the cases for these parameters
+    set_fact:
+      cases: "{{ configured_value_cases | selectattr('param', 'in', result.query_result | map(attribute='name') | list) | list }}"
+
+  # Some values are the default ones, e.g. timing_clock_source=auto
+  - name: Set other values first
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.other }}'
+    loop: '{{ cases }}'
+
+  - name: Set the values
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+    loop: '{{ cases }}'
+
+  - name: Check the result
+    assert:
+      that:
+      - item is changed
+    loop: '{{ result.results }}'
+
+  - name: Read the values pg_settings shows
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT setting FROM pg_catalog.pg_settings WHERE name = %s
+      positional_args:
+      - '{{ item.param }}'
+    loop: '{{ cases }}'
+
+  - name: Check pg_settings shows another form of the values set
+    assert:
+      that:
+      - item.query_result[0].setting == item.item.shown
+    loop: '{{ result.results | selectattr("item.shown", "defined") | list }}'
+
+  - name: Check the values set are in postgresql.auto.conf
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT setting FROM pg_catalog.pg_file_settings
+        WHERE pg_catalog.lower(name) = pg_catalog.lower(%s) AND sourcefile LIKE '%%postgresql.auto.conf'
+      positional_args:
+      - '{{ item.param }}'
+    loop: '{{ cases }}'
+
+  - name: Check the output
+    assert:
+      that:
+      - item.query_result[0].setting == item.item.value
+    loop: '{{ result.results }}'
+
+  - name: Set the same values again in check mode
+    <<: *task_parameters
+    check_mode: true
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+    loop: '{{ cases }}'
+
+  - name: Check nothing would change
+    assert:
+      that:
+      - item is not changed
+      - item.executed_queries == []
+    loop: '{{ result.results }}'
+
+  - name: Set the same values again
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+    loop: '{{ cases }}'
+
+  - name: Check idempotence
+    assert:
+      that:
+      - item is not changed
+      - item.executed_queries == []
+    loop: '{{ result.results }}'
+
+  - name: Set other values
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.other }}'
+    loop: '{{ cases }}'
+
+  - name: Check the result
+    assert:
+      that:
+      - item is changed
+      - item.executed_queries | length == 2
+    loop: '{{ result.results }}'
+
+  always:
+  - name: Reset the parameters
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: _RESET
+    loop: '{{ cases | default([]) }}'

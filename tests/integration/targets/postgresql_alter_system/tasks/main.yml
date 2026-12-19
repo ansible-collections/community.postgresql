@@ -45,6 +45,9 @@
   - name: Test archive_command while archive_mode is off
     include_tasks: test_archive_command.yml
 
+  - name: Test values pg_settings shows in another form than the one set
+    include_tasks: test_configured_value.yml
+
   - name: Test options coverage
     include_tasks: options_coverage.yml
 
