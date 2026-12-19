@@ -13,7 +13,7 @@ from ansible_collections.community.postgresql.plugins.modules import postgresql_
 from ansible_collections.community.postgresql.plugins.modules.postgresql_table import Table
 
 
-def make_table(mocker, relpersistence=None):
+def make_table(mocker, relpersistence=None, comment=None, name='test_table'):
     """Return a Table object whose existence check is mocked.
 
     If relpersistence is None, the table does not exist.
@@ -25,9 +25,10 @@ def make_table(mocker, relpersistence=None):
             'tablespace': None,
             'reloptions': None,
             'relpersistence': relpersistence,
+            'comment': comment,
         }]
     exec_sql = mocker.patch.object(postgresql_table, 'exec_sql', return_value=rows)
-    table = Table('test_table', mocker.MagicMock(), mocker.MagicMock())
+    table = Table(name, mocker.MagicMock(), mocker.MagicMock())
     exec_sql.reset_mock()
     exec_sql.return_value = True
     return table, exec_sql
@@ -38,6 +39,24 @@ def test_info_unlogged(mocker, relpersistence, expected):
     table, dummy = make_table(mocker, relpersistence)
     assert table.exists is True
     assert table.info['unlogged'] is expected
+
+
+@pytest.mark.parametrize('comment, expected', [(None, ''), ('Orders', 'Orders')])
+def test_info_comment(mocker, comment, expected):
+    table, dummy = make_table(mocker, 'p', comment=comment)
+    assert table.info['comment'] == expected
+
+
+@pytest.mark.parametrize('name, expected', [
+    ('test_table', 'COMMENT ON TABLE "test_table" IS %(comment)s'),
+    ('acme.test_table', 'COMMENT ON TABLE "acme"."test_table" IS %(comment)s'),
+    ('100%_rows', 'COMMENT ON TABLE "100%%_rows" IS %(comment)s'),
+    ('acme%.t%', 'COMMENT ON TABLE "acme%%"."t%%" IS %(comment)s'),
+])
+def test_set_comment(mocker, name, expected):
+    table, exec_sql = make_table(mocker, 'p', name=name)
+    assert table.set_comment('Orders') is True
+    exec_sql.assert_called_once_with(table, expected, query_params={'comment': 'Orders'}, return_bool=True)
 
 
 @pytest.mark.parametrize('unlogged, expected', [
@@ -103,6 +122,7 @@ def run_main_with_params(mocker, **params):
         'cascade': False,
         'session_role': None,
         'trust_input': True,
+        'comment': None,
     }
     module_params.update(params)
     module = mocker.MagicMock()
@@ -125,4 +145,14 @@ def test_absent_is_mutually_exclusive_with_unlogged(mocker, unlogged):
 @pytest.mark.parametrize('unlogged', [True, False])
 def test_truncate_is_mutually_exclusive_with_unlogged(mocker, unlogged):
     msg = run_main_with_params(mocker, truncate=True, unlogged=unlogged)
+    assert 'truncate is mutually exclusive with' in msg
+
+
+def test_absent_is_mutually_exclusive_with_comment(mocker):
+    msg = run_main_with_params(mocker, state='absent', comment='')
+    assert 'state=absent is mutually exclusive with' in msg
+
+
+def test_truncate_is_mutually_exclusive_with_comment(mocker):
+    msg = run_main_with_params(mocker, truncate=True, comment='Orders')
     assert 'truncate is mutually exclusive with' in msg
