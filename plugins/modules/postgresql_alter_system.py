@@ -103,6 +103,20 @@ attributes:
         as C((disabled\)). The module then uses the value the server applies, from the
         configuration files or the command line (C(reset_val)), both to compare it with the
         desired value and in the returned C(diff).
+      - C(pg_catalog.pg_settings) can show a value in another form than the one set,
+        for example C(on) for C(synchronous_commit=true), C(ISO, DMY) for C(DateStyle=iso, dmy),
+        C(UTC) for C(TimeZone=utc), or the computed value for C(wal_buffers=-1).
+        When the desired value differs from the value C(pg_catalog.pg_settings) shows,
+        the module also compares it with the last entry in C(pg_catalog.pg_file_settings),
+        or with the default value if there is none, and does not run C(ALTER SYSTEM) when they match.
+        It still reloads the server configuration, unless the parameter needs a restart, because
+        the files can hold a value the server has not loaded yet, and reports changed=true
+        if the reload changes the parameter. In check mode it reports changed=false.
+        If the session cannot read C(pg_catalog.pg_file_settings), the module reports changed=true.
+      - For C(tcp_keepalives_idle), C(tcp_keepalives_interval), C(tcp_keepalives_count) and
+        C(tcp_user_timeout), C(pg_catalog.pg_settings) shows the value of the connection socket,
+        for example C(0) on a Unix-domain socket. The module uses the value of the server
+        (C(reset_val)), both to compare it with the desired value and in the returned C(diff).
 
 seealso:
 - module: community.postgresql.postgresql_info
@@ -718,10 +732,39 @@ def to_int(module, value):
 # Such a setting overrides the one in the configuration files that ALTER SYSTEM changes.
 SESSION_SOURCES = ('global', 'database', 'user', 'database user', 'client', 'session')
 
+# pg_catalog.pg_settings shows the value of the socket of the current connection
+# for these parameters (show hooks in PostgreSQL), e.g. 0 on a Unix-domain socket.
+# reset_val holds the value the server uses.
+CONNECTION_PARAMETERS = ('tcp_keepalives_idle', 'tcp_keepalives_interval',
+                         'tcp_keepalives_count', 'tcp_user_timeout')
+
 # Last entry for a parameter in the configuration files, the one that applies.
 # Reading pg_catalog.pg_file_settings requires superuser by default.
-FILE_SETTING_QUERY = ("SELECT setting FROM pg_catalog.pg_file_settings "
-                      "WHERE name = %s ORDER BY seqno DESC LIMIT 1")
+# Parameter names are case-insensitive and pg_file_settings holds them as written
+# in the file, e.g. "datestyle" for DateStyle.
+FILE_SETTING_QUERY = ("SELECT setting, error FROM pg_catalog.pg_file_settings "
+                      "WHERE pg_catalog.lower(name) = pg_catalog.lower(%s) ORDER BY seqno DESC LIMIT 1")
+
+
+class ConfiguredValueError(Exception):
+    """Raised when the module cannot read a value from the configuration files."""
+
+
+class RaiseOnFailModule():
+    """Wraps the module so that a value class raises ConfiguredValueError instead of failing.
+
+    A value written by hand in postgresql.conf can have a form the value classes
+    cannot read, e.g. a hexadecimal integer. Such a value does not match the desired one.
+    """
+
+    def __init__(self, module):
+        self.module = module
+
+    def fail_json(self, msg, **kwargs):
+        raise ConfiguredValueError(msg)
+
+    def __getattr__(self, name):
+        return getattr(self.module, name)
 
 
 # Run "SELECT DISTINCT unit FROM pg_catalog.pg_settings;"
@@ -878,12 +921,20 @@ class PgParam():
 
         # Compare normalized values of the desired and the current
         # values to decide whether we need to do any real job
-        if self.desired_value.normalized != self.init_value.normalized:
-            query = self.__construct_alter_system_query(value)
-            self.__exec_set_sql(query)
-            return True
+        if self.desired_value.normalized == self.init_value.normalized:
+            return False
 
-        return False
+        # pg_settings can show another form of the value set (see is_configured)
+        if self.is_configured():
+            # The files can hold a value the server has not loaded yet. A parameter
+            # that needs a restart already runs with it (see is_configured)
+            if self.attrs["context"] != "postmaster":
+                self.__reload_conf()
+            return False
+
+        query = self.__construct_alter_system_query(value)
+        self.__exec_set_sql(query)
+        return True
 
     def reset(self):
         # As the value is "_RESET", i.e. a string, and
@@ -920,6 +971,9 @@ class PgParam():
             # command line, so it is compared with the desired value and reported in diff.
             attrs["setting"] = reset_val
 
+        elif self.name in CONNECTION_PARAMETERS:
+            attrs["setting"] = reset_val
+
         return attrs
 
     def get_pending_value(self):
@@ -937,6 +991,62 @@ class PgParam():
 
         return res[0]["setting"]
 
+    def get_file_entry(self):
+        """Return the setting and the error of a parameter in the configuration files.
+
+        It is the last entry in the configuration files, or the default value
+        if no file sets the parameter. Return None if pg_catalog.pg_file_settings
+        cannot be read.
+        """
+        try:
+            self.cursor.execute(FILE_SETTING_QUERY, (self.name,))
+            res = self.cursor.fetchall()
+        except Exception:
+            return None
+
+        if not res:
+            return {"setting": self.attrs["boot_val"], "error": None}
+
+        return res[0]
+
+    def is_configured(self):
+        """Return True if the desired value matches the value set in the configuration files.
+
+        pg_catalog.pg_settings can show a value in another form than the one set:
+        - an enum alias as its canonical name: on for true, yes or 1, debug2 for debug,
+          replica for hot_standby, the compression method for wal_compression=on;
+        - a string as PostgreSQL rewrites it: ISO, DMY for DateStyle=iso, dmy,
+          Europe/Rome for TimeZone=europe/rome, non-ASCII characters of cluster_name
+          and application_name as \\xNN;
+        - a value PostgreSQL computes or adjusts: wal_buffers=-1, the SLRU buffers set to 0,
+          io_max_concurrency=-1, autovacuum_work_mem and wal_buffers below their minimum.
+        ALTER SYSTEM would write the same value again, so the parameter is unchanged.
+        """
+        entry = self.get_file_entry()
+        if entry is None or not self.__is_desired(entry["setting"]):
+            return False
+
+        if entry["error"]:
+            # PostgreSQL rejects the value, or it differs from the running value of
+            # a parameter that needs a restart. The exception is a value computed at
+            # start, e.g. transaction_buffers=0: it has the error although it is in use.
+            return self.attrs["source"] == "override" and self.__is_desired(self.attrs["boot_val"])
+
+        return True
+
+    def __is_desired(self, value):
+        """Return True if value is the desired one, False if it differs or cannot be read."""
+        try:
+            value_obj = build_value_class(RaiseOnFailModule(self.module), self.name,
+                                          value,
+                                          self.attrs["unit"],
+                                          self.attrs["vartype"],
+                                          self.pg_ver)
+        except ConfiguredValueError:
+            return False
+
+        return value_obj.normalized == self.desired_value.normalized
+
     def get_system_value(self, reason):
         """Return the server value of a parameter when pg_catalog.pg_settings does not show it.
 
@@ -945,20 +1055,15 @@ class PgParam():
         read, warn with the reason why pg_settings is not used and return the
         value pg_settings shows.
         """
-        try:
-            self.cursor.execute(FILE_SETTING_QUERY, (self.name,))
-            res = self.cursor.fetchall()
-        except Exception:
+        entry = self.get_file_entry()
+        if entry is None:
             self.module.warn("pg_catalog.pg_settings does not show the server value of %s: %s. "
                              "pg_catalog.pg_file_settings cannot be read, so the desired value is "
                              "compared with the value pg_catalog.pg_settings shows."
                              % (self.name, reason))
             return self.attrs["setting"]
 
-        if not res:
-            return self.attrs["boot_val"]
-
-        return res[0]["setting"]
+        return entry["setting"]
 
     def __construct_alter_system_query(self, value):
         if param_is_guc_list_quote(self.pg_ver, self.name):
@@ -1008,6 +1113,10 @@ class PgParam():
         except Exception as e:
             self.module.fail_json(msg="Cannot set %s: %s" % (self.name, to_native(e)))
 
+        self.__reload_conf()
+
+    def __reload_conf(self):
+        """Make the server load the configuration files."""
         try:
             query = "SELECT pg_reload_conf()"
             executed_queries.append(query)

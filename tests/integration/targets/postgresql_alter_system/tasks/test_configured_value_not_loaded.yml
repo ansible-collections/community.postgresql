@@ -1,0 +1,64 @@
+####################################################################
+# WARNING: These are designed specifically for Ansible tests       #
+# and should not be used as examples of how to write Ansible roles #
+####################################################################
+
+# Included for each item of not_loaded_cases. The value is in postgresql.auto.conf,
+# but the server has not loaded it: the module must load it and report the change.
+- vars:
+    task_parameters: &task_parameters
+      become_user: '{{ pg_user }}'
+      become: true
+      register: result
+    pg_parameters: &pg_parameters
+      login_user: '{{ pg_user }}'
+      login_db: postgres
+
+  block:
+  - name: Write the value without a reload
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      autocommit: true
+      query: "ALTER SYSTEM SET {{ item.param }} = '{{ item.value }}'"
+
+  - name: Set the same value
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+
+  # Only a parameter that needs a restart has no server value here
+  - name: Check the result
+    assert:
+      that:
+      - result is changed
+      - result.executed_queries[-1] == "SELECT pg_reload_conf()"
+      - result.restart_required == (item.server is not defined)
+
+  - name: Read the value the server uses
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT reset_val FROM pg_catalog.pg_settings WHERE name = %s
+      positional_args:
+      - '{{ item.param }}'
+
+  - name: Check the server has loaded the value
+    assert:
+      that:
+      - result.query_result[0].reset_val == item.server
+    when: item.server is defined
+
+  - name: Set the same value again
+    <<: *task_parameters
+    postgresql_alter_system:
+      <<: *pg_parameters
+      param: '{{ item.param }}'
+      value: '{{ item.value }}'
+
+  - name: Check idempotence
+    assert:
+      that:
+      - result is not changed
