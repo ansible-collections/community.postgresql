@@ -8,3 +8,6 @@
 
 # Names containing a double quote must be quoted as identifiers:
 - import_tasks: postgresql_table_quoted_names.yml
+
+# The comment argument:
+- import_tasks: postgresql_table_comment.yml

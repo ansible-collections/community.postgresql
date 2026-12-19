@@ -1,0 +1,2 @@
+minor_changes:
+  - postgresql_table - add the ``comment`` argument to set, change or reset the comment of a table, and return the table's comment (https://github.com/ansible-collections/community.postgresql/issues/354).
