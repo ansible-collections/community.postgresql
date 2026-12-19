@@ -24,6 +24,8 @@
     - {param: work_mem, value: '1.0001GB', setting: '1048576', same: '1GB'}
     - {param: gin_pending_list_limit, value: '1001.4999kB', setting: '1002', same: '1002kB'}
     - {param: effective_cache_size, value: '1003.9999kB', setting: '126', same: '1008kB'}
+    # 1.1GB is rounded to 1126MB first, i.e. 144128 blocks of 8kB, not 144179
+    - {param: min_parallel_index_scan_size, value: '1.1GB', setting: '144128', same: '1126MB'}
     - {param: lock_timeout, value: '1.4999min', setting: '90000', same: '90s'}
     - {param: vacuum_cost_delay, value: '1.0004ms', setting: '1', same: '1ms'}
 

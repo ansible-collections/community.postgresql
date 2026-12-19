@@ -408,6 +408,9 @@ def test_to_float_fail(m_ansible_module):
     ('1001.4999kB', 'kB', 1026048),
     ('1001.4999', 'kB', 1025024),
     ('1003.9999kB', '8kB', 1032192),
+    # A fraction of GB is rounded to MB, then to a whole number of 8kB blocks
+    ('1.1GB', '8kB', 144128 * 8192),
+    ('1.3GB', '8kB', 170368 * 8192),
 ]
 )
 def test_value_mem(m_ansible_module, value, default_unit, expected_normalized):
@@ -489,6 +492,8 @@ TIME_SIZES = ValueTime.UNIT_TO_MICROSECONDS
     (1001.4999, 'kB', 'kB', True, False, MEM_UNITS, MEM_SIZES, 1002),
     (1003.9999, 'kB', '8kB', True, False, MEM_UNITS, MEM_SIZES, 126),
     (1001, 'kB', '8kB', True, False, MEM_UNITS, MEM_SIZES, 125),
+    (1.1, 'GB', '8kB', True, False, MEM_UNITS, MEM_SIZES, 144128),
+    (1.3, 'GB', '8kB', True, False, MEM_UNITS, MEM_SIZES, 170368),
     (1.4999, 'min', 'ms', True, False, TIME_UNITS, TIME_SIZES, 90000),
     (1500, 'ms', 's', True, False, TIME_UNITS, TIME_SIZES, 2),
     (1.0004, 'ms', 'ms', True, True, TIME_UNITS, TIME_SIZES, 1.0),
