@@ -122,6 +122,8 @@ def test_main_passes_owner_to_create_like(mocker):
     mocker.patch.object(postgresql_table, 'AnsibleModule', return_value=module)
     mocker.patch.object(postgresql_table, 'ensure_required_libs')
     mocker.patch.object(postgresql_table, 'get_conn_params', return_value={})
+    # pg_cursor_args is None when no psycopg library is installed, as in CI:
+    mocker.patch.object(postgresql_table, 'pg_cursor_args', {})
     mocker.patch.object(postgresql_table, 'connect_to_db', return_value=(mocker.MagicMock(), None))
     mocker.patch.object(postgresql_table, 'exec_sql', return_value=[])
     create_like = mocker.patch.object(Table, 'create_like', return_value=False)
