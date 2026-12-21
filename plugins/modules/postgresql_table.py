@@ -50,6 +50,9 @@ options:
     description:
     - Create a table like another table (with similar DDL).
       Mutually exclusive with I(columns) and I(truncate).
+    - If the table already exists, it is not created again,
+      and I(owner), I(tablespace), I(storage_params), and I(unlogged)
+      are applied to it as without I(like).
     type: str
   including:
     description:
@@ -405,7 +408,14 @@ class Table(object):
         tblspace - tablespace.
         owner - table owner.
         unlogged - create unlogged table.
+        If the table exists, it is not created again. src_table and
+        including are ignored, and the other args are checked and
+        changed as in create().
         """
+        if self.exists:
+            return self.create(params=params, tblspace=tblspace,
+                               unlogged=unlogged, owner=owner)
+
         changed = False
 
         name = pg_quote_identifier(self.name, 'table')
@@ -580,7 +590,7 @@ def main():
 
     elif state == 'present' and like:
         changed = table_obj.create_like(like, including, tablespace,
-                                        unlogged, storage_params)
+                                        unlogged, storage_params, owner=owner)
 
     if changed:
         if module.check_mode:

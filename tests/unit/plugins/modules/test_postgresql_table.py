@@ -7,6 +7,8 @@ from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
+from collections import defaultdict
+
 import pytest
 
 from ansible_collections.community.postgresql.plugins.modules import postgresql_table
@@ -82,6 +84,50 @@ def test_create_new_table(mocker, unlogged, expected):
     assert table.exists is False
     assert table.create(unlogged=unlogged) is True
     exec_sql.assert_called_once_with(table, expected, return_bool=True)
+
+
+def test_create_like_new_table_sets_owner(mocker):
+    table, exec_sql = make_table(mocker)
+    assert table.create_like('src_table', owner='bob') is True
+    assert exec_sql.call_args_list == [
+        mocker.call(table, 'CREATE TABLE "test_table" (LIKE "src_table")', return_bool=True),
+        mocker.call(table, 'ALTER TABLE "test_table" OWNER TO "bob"', return_bool=True),
+    ]
+
+
+def test_create_like_existing_table_changes_owner(mocker):
+    table, exec_sql = make_table(mocker, 'p')
+    assert table.create_like('src_table', owner='bob') is True
+    exec_sql.assert_called_once_with(table, 'ALTER TABLE "test_table" OWNER TO "bob"', return_bool=True)
+
+
+@pytest.mark.parametrize('owner', ['alice', None])
+def test_create_like_existing_table_is_not_created_again(mocker, owner):
+    table, exec_sql = make_table(mocker, 'p')
+    assert table.create_like('src_table', including='indexes', unlogged=None, owner=owner) is False
+    exec_sql.assert_not_called()
+
+
+def test_main_passes_owner_to_create_like(mocker):
+    module = mocker.MagicMock()
+    # Options that are not listed here are unset (None):
+    module.params = defaultdict(lambda: None, {
+        'table': 'test_table',
+        'state': 'present',
+        'like': 'src_table',
+        'owner': 'bob',
+        'trust_input': True,
+    })
+    module.check_mode = False
+    mocker.patch.object(postgresql_table, 'AnsibleModule', return_value=module)
+    mocker.patch.object(postgresql_table, 'ensure_required_libs')
+    mocker.patch.object(postgresql_table, 'get_conn_params', return_value={})
+    mocker.patch.object(postgresql_table, 'connect_to_db', return_value=(mocker.MagicMock(), None))
+    mocker.patch.object(postgresql_table, 'exec_sql', return_value=[])
+    create_like = mocker.patch.object(Table, 'create_like', return_value=False)
+    postgresql_table.main()
+    create_like.assert_called_once()
+    assert create_like.call_args[1]['owner'] == 'bob'
 
 
 class FailJson(Exception):
