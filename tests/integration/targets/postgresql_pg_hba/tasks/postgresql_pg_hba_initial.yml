@@ -475,3 +475,28 @@
           {"db": "all", "method": "scram-sha-256", "src": "0.0.0.0/0", "type": "hostnossl", "usr": "user1"},
           {"db": "all", "method": "scram-sha-256", "src": "0.0.0.0/0", "type": "hostssl", "usr": "user1"},
         ]'
+
+- name: add rules with quoted names
+  community.postgresql.postgresql_pg_hba: &quoted_names
+    dest: /tmp/pg_hba_quoted_names.conf
+    create: true
+    contype: local
+    databases: '"my db"'
+    users: '"App","last, first",admin'
+    method: peer
+    sort_rules: false
+  register: quoted_names
+
+- name: add the same rules with quoted names again
+  community.postgresql.postgresql_pg_hba: *quoted_names
+  register: quoted_names_again
+
+- assert:
+    that:
+      - quoted_names is changed
+      - quoted_names_again is not changed
+      - 'quoted_names_again.pg_hba == [
+          {"db": "\"my db\"", "method": "peer", "type": "local", "usr": "\"App\""},
+          {"db": "\"my db\"", "method": "peer", "type": "local", "usr": "\"last, first\""},
+          {"db": "\"my db\"", "method": "peer", "type": "local", "usr": "admin"},
+        ]'

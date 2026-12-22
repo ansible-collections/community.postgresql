@@ -59,6 +59,7 @@ options:
   databases:
     description:
       - Databases this line applies to.
+      - Use double quotes for names that contain special characters or match a keyword, for example C("my,db") or C("all").
     default: all
     type: str
   dest:
@@ -125,6 +126,7 @@ options:
   users:
     description:
       - Users this line applies to.
+      - Use double quotes for names that contain special characters or match a keyword, for example C("my user") or C("all").
     type: str
     default: all
 
@@ -298,6 +300,8 @@ TOKEN_SPLIT_RE = re.compile(r'(?<=[\s"#])')
 WHITESPACE_QUOTE_OR_COMMENT_RE = re.compile(r'[\s"#]')
 ONLY_SPACES_RE = re.compile(r"^\s+$")
 OPTION_RE = re.compile(r"([^=]+)=(.+)")
+# a comma that is followed by an even number of quotes, so it isn't inside a quoted string
+UNQUOTED_COMMA_RE = re.compile(r',(?=(?:[^"]*"[^"]*")*[^"]*$)')
 IPV4_ADDR_RE = re.compile(r'^"?((\d{1,3}\.){3}\d{1,3})(/(\d{1,2}))?"?$')
 # this regex allows for some invalid IPv6 addresses like ':::', but I honestly don't care
 IPV6_ADDR_RE = re.compile(r'^"?([a-f0-9]*:[a-f0-9:]*:[a-f0-9]*)(/(\d{1,3}))?"?$')
@@ -1030,6 +1034,15 @@ def handle_db_and_user_strings(string):
         return ",".join(sorted(string.split(",")))
 
 
+def split_names(string):
+    """
+    Splits a comma-delimited string of dbs or users. Commas inside of quotes are part of the name.
+    :param string: The string to split
+    :return: A list of names, quotes are kept
+    """
+    return UNQUOTED_COMMA_RE.split(string)
+
+
 def handle_address_field(address):
     """
     Parses and address field and does some basic validation. Will detect IPv4 and IPv6 addresses and networks.
@@ -1369,8 +1382,8 @@ def main():
     # so in the future we might want to just put them in as one line
     rules = []
     for rule in new_rules:
-        databases = rule['databases'] if rule['databases'].startswith("\"") else rule['databases'].split(",")
-        users = rule['users'] if rule['users'].startswith("\"") else rule["users"].split(",")
+        databases = split_names(rule['databases'])
+        users = split_names(rule['users'])
         for database in databases:
             for user in users:
                 if len(tokenize(database)) != 1:
