@@ -298,11 +298,11 @@
     like: test1
     including: indexes
   register: result
-  ignore_errors: true
 
 - assert:
     that:
       - result is not changed
+      - result.queries == []
 
 # Drop the table to prepare for the next step:
 - name: postgresql_table - drop table
@@ -415,6 +415,113 @@
 - assert:
     that:
       - result.rowcount == 1
+
+#
+# Create table like another table with an owner
+#
+
+- name: postgresql_table - create table like with owner in check_mode
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_table:
+    login_db: postgres
+    login_user: "{{ pg_user }}"
+    name: test4
+    like: test1
+    owner: alice
+  register: result
+  check_mode: true
+
+- assert:
+    that:
+      - result is changed
+      - result.queries == ['CREATE TABLE "test4" (LIKE "test1")', 'ALTER TABLE "test4" OWNER TO "alice"']
+
+- name: postgresql_table - check that table doesn't exist after the previous step
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_query:
+    login_db: postgres
+    login_user: "{{ pg_user }}"
+    query: "SELECT 1 FROM pg_tables WHERE tablename = 'test4'"
+  register: result
+
+- assert:
+    that:
+      - result.rowcount == 0
+
+- name: postgresql_table - create table like with owner
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_table:
+    login_db: postgres
+    login_user: "{{ pg_user }}"
+    name: test4
+    like: test1
+    owner: alice
+  register: result
+
+- assert:
+    that:
+      - result is changed
+      - result.queries == ['CREATE TABLE "test4" (LIKE "test1")', 'ALTER TABLE "test4" OWNER TO "alice"']
+      - result.owner == 'alice'
+
+- name: postgresql_table - check that table owner is alice
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_query:
+    login_db: postgres
+    login_user: "{{ pg_user }}"
+    query: "SELECT 1 FROM pg_tables WHERE tablename = 'test4' AND tableowner = 'alice'"
+  register: result
+
+- assert:
+    that:
+      - result.rowcount == 1
+
+- name: postgresql_table - create table like with owner again
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_table:
+    login_db: postgres
+    login_user: "{{ pg_user }}"
+    name: test4
+    like: test1
+    owner: alice
+  register: result
+
+- assert:
+    that:
+      - result is not changed
+      - result.queries == []
+      - result.owner == 'alice'
+
+- name: postgresql_table - change owner of existing table created like another table
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_table:
+    login_db: postgres
+    login_user: "{{ pg_user }}"
+    name: test4
+    like: test1
+    owner: test_user
+  register: result
+
+- assert:
+    that:
+      - result is changed
+      - result.queries == ['ALTER TABLE "test4" OWNER TO "test_user"']
+      - result.owner == 'test_user'
+
+- name: postgresql_table - drop table test4
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_table:
+    login_db: postgres
+    login_user: "{{ pg_user }}"
+    name: test4
+    state: absent
 
 #
 # Additional storage parameters
