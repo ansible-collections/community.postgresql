@@ -739,6 +739,8 @@ def test_update_rules():
     ('"App","all",admin', ['"App"', '"all"', 'admin']),
     ('admin,"last, first"', ['admin', '"last, first"']),
     ('"/^app{1,2}$"', ['"/^app{1,2}$"']),
+    ('"""test"""', ['"""test"""']),
+    ('"a""b,c",admin', ['"a""b,c"', 'admin']),
 ])
 @pytest.mark.parametrize('field', ['databases', 'users'])
 def test_quoted_names(mocker, tmp_path, field, users, expected):
