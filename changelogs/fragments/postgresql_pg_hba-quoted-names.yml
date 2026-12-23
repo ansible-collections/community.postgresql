@@ -1,2 +1,2 @@
 bugfixes:
-  - postgresql_pg_hba - fixed the ``Unterminated quote`` failure when ``databases`` or ``users`` starts with a double quote, as in ``"my db"``, or contains a comma inside of double quotes. The value is now split only at commas outside of double quotes.
+  - postgresql_pg_hba - fixed the ``Unterminated quote`` failure when ``databases`` or ``users`` starts with a double quote, as in ``"my db"``, or contains a comma inside of double quotes. The value is now split only at commas outside of double quotes (https://github.com/ansible-collections/community.postgresql/pull/1100).
