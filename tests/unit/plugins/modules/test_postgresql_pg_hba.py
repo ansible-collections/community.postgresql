@@ -8,6 +8,7 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import copy
+import importlib
 import sys
 import pytest
 
@@ -728,3 +729,38 @@ def test_update_rules():
     assert changed
     assert len(rules) == 2
     assert rules[0].method == "md5"
+
+
+@pytest.mark.parametrize('users,expected', [
+    ('app', ['app']),
+    ('app,admin', ['app', 'admin']),
+    ('"App"', ['"App"']),
+    ('"my user"', ['"my user"']),
+    ('"App","all",admin', ['"App"', '"all"', 'admin']),
+    ('admin,"last, first"', ['admin', '"last, first"']),
+    ('"/^app{1,2}$"', ['"/^app{1,2}$"']),
+    ('"""test"""', ['"""test"""']),
+    ('"a""b,c",admin', ['"a""b,c"', 'admin']),
+])
+@pytest.mark.parametrize('field', ['databases', 'users'])
+def test_quoted_names(mocker, tmp_path, field, users, expected):
+    pg_hba = importlib.import_module(PgHbaRule.__module__)
+    dest = tmp_path / 'pg_hba.conf'
+    params = dict(address='samehost', backup=False, backup_file=None, contype='local', comment=None, create=True,
+                  databases='all', dest=str(dest), method='peer', netmask=None, options=None, state='present',
+                  users='all', rules=None, rules_behavior='conflict', overwrite=False, sort_rules=False)
+    params[field] = users
+    module = mocker.patch.object(pg_hba, 'AnsibleModule').return_value
+    module.params = params
+    module.check_mode = False
+
+    pg_hba.main()
+
+    lines = ['local\t%s\tall\tpeer' % name if field == 'databases' else 'local\tall\t%s\tpeer' % name
+             for name in expected]
+    assert dest.read_text() == '\n'.join(lines)
+    assert module.exit_json.call_args[1]['changed'] is True
+
+    # a second run finds the same rules in the file
+    pg_hba.main()
+    assert module.exit_json.call_args[1]['changed'] is False
