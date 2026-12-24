@@ -37,6 +37,10 @@ options:
   rowfilters:
     description:
     - Optional dictionary of row filters to apply to I(tables) or I(columns) of the publication.
+    - When this option is set, the row filter of a published table listed in I(tables) or I(columns) but not here is removed.
+      Without it, I(tables) removes existing filters too, while I(columns) removes them only when the column lists have to be changed.
+    - Filters are compared as text with the C(rowfilter) column of C(pg_publication_tables), ignoring spaces and double quotes.
+      Write a filter the way it is shown there to avoid a change being reported on every run.
     - Mutually exclusive with I(tables_in_schema).
     type: dict
     version_added: '3.12.0'
@@ -409,6 +413,22 @@ class RowFilter(str):
         return not self.__eq__(other)
 
 
+def rowfilter_differs(table, rowfilters, current_rowfilters):
+    """Check whether the row filter of a published table has to be changed.
+
+    Args:
+        table (str): Table name.
+        rowfilters (dict): Requested row filters by table.
+        current_rowfilters (dict): Row filters of the publication by table.
+
+    Returns:
+        bool: True if a filter has to be added, removed or replaced.
+    """
+    if table in rowfilters and table in current_rowfilters:
+        return rowfilters[table] != current_rowfilters[table]
+    return table in rowfilters or table in current_rowfilters
+
+
 class PgPublication():
     """Class to work with PostgreSQL publication.
 
@@ -605,20 +625,13 @@ class PgPublication():
             for table in columns:
                 if table not in self.attrs['tables']:
                     continue
-                elif not columns[table]:
-                    all_columns = self.__get_table_columns(table)
-                    if all_columns != self.attrs['columns'][table]:
-                        need_set_columns = True
-                        break
-                elif self.attrs['columns'][table] != columns[table]:
+                wanted_columns = columns[table] or self.__get_table_columns(table)
+                # Without the rowfilters option, a filter alone does not rewrite the table list
+                if (wanted_columns != self.attrs['columns'][table]
+                        or (self.module.params['rowfilters'] is not None
+                            and rowfilter_differs(table, rowfilters, self.attrs['rowfilters']))):
                     need_set_columns = True
                     break
-                elif columns[table] == self.attrs['columns'][table]:
-                    if (table in rowfilters
-                            and table in self.attrs['rowfilters']
-                            and rowfilters[table] != self.attrs['rowfilters'][table]):
-                        need_set_columns = True
-                        break
 
             if need_set_columns:
                 changed = self.__pub_set_columns(columns, rowfilters, check_mode=check_mode)
@@ -641,14 +654,17 @@ class PgPublication():
             for tbl in tables:
                 if tbl not in self.attrs['tables']:
                     changed = self.__pub_add_table(tbl, rowfilters, check_mode=check_mode)
-                elif ((tbl in rowfilters and rowfilters[tbl] != self.attrs['rowfilters'][tbl])
-                        or (tbl in self.attrs['rowfilters'] and tbl not in rowfilters)):
+                elif rowfilter_differs(tbl, rowfilters, self.attrs['rowfilters']):
                     # If table is part of the publication, but row filter input
                     # doesn't match the actual state of the publication, then drop it and
-                    # re-ADD it so that the row filter gets applied.
-                    changed = self.__pub_drop_table(tbl, check_mode=check_mode)
-                    if changed:
-                        changed = self.__pub_add_table(tbl, rowfilters, check_mode=check_mode)
+                    # re-ADD it so that the row filter gets applied. In one transaction,
+                    # so that the table stays published if the new filter is rejected.
+                    if not check_mode:
+                        self.cursor.execute('BEGIN')
+                    self.__pub_drop_table(tbl, check_mode=check_mode)
+                    changed = self.__pub_add_table(tbl, rowfilters, check_mode=check_mode)
+                    if not check_mode:
+                        self.cursor.execute('COMMIT')
 
             # 2. if there is a table in targeted tables
             # that's not present in the passed tables:

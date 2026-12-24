@@ -1616,6 +1616,141 @@
         - result.schemas == []
     when: postgres_version_resp.stdout is version('15', '>=')
 
+  - name: Create publication with tables and no row filter
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      tables:
+        - '{{ test_table1 }}'
+        - '{{ test_table3 }}'
+
+  - name: Add a row filter to a published table, check_mode
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      tables:
+        - '{{ test_table1 }}'
+        - '{{ test_table3 }}'
+      rowfilters: "{{ {test_table1: '(id > 5)'} }}"
+    check_mode: true
+
+  - assert:
+      that:
+        - result is changed
+    when: postgres_version_resp.stdout is version('15', '>=')
+
+  - name: Add a row filter to a published table
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      tables:
+        - '{{ test_table1 }}'
+        - '{{ test_table3 }}'
+      rowfilters: "{{ {test_table1: '(id > 5)'} }}"
+
+  - assert:
+      that:
+        - result is changed
+        - result.queries == ["ALTER PUBLICATION \"test_pub3_rowfilter\" DROP TABLE \"public\".\"acme1\"", "ALTER PUBLICATION \"test_pub3_rowfilter\" ADD TABLE \"public\".\"acme1\" WHERE (id > 5)"]
+    when: postgres_version_resp.stdout is version('15', '>=')
+
+  - name: Change the row filter to an invalid one
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      tables:
+        - '{{ test_table1 }}'
+        - '{{ test_table3 }}'
+      rowfilters: "{{ {test_table1: '(no_such_column > 5)'} }}"
+    ignore_errors: true
+
+  - assert:
+      that:
+        - result is failed
+    when: postgres_version_resp.stdout is version('15', '>=')
+
+  - name: Check the table is still published with the old row filter
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: >-
+        SELECT tablename, rowfilter FROM pg_publication_tables
+        WHERE pubname = 'test_pub3_rowfilter' ORDER BY tablename
+
+  - assert:
+      that:
+        - result.rowcount == 2
+        - result.query_result[0]['rowfilter'] == '(id > 5)'
+    when: postgres_version_resp.stdout is version('15', '>=')
+
+  - name: Columns without rowfilters leave the row filter alone
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      columns: "{{ {test_table1: [], test_table3: []} }}"
+
+  - assert:
+      that:
+        - result is not changed
+        - result.queries == []
+    when: postgres_version_resp.stdout is version('15', '>=')
+
+  - name: Remove the row filter, with columns
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      columns: "{{ {test_table1: [], test_table3: []} }}"
+      rowfilters: {}
+
+  - assert:
+      that:
+        - result is changed
+        - result.queries == ["ALTER PUBLICATION \"test_pub3_rowfilter\" SET TABLE \"public\".\"acme1\", \"public\".\"acme3\""]
+    when: postgres_version_resp.stdout is version('15', '>=')
+
+  - name: Add a row filter, with columns
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      columns: "{{ {test_table1: [], test_table3: []} }}"
+      rowfilters: "{{ {test_table1: '(id > 5)'} }}"
+
+  - assert:
+      that:
+        - result is changed
+        - result.queries == ["ALTER PUBLICATION \"test_pub3_rowfilter\" SET TABLE \"public\".\"acme1\" WHERE (id > 5), \"public\".\"acme3\""]
+    when: postgres_version_resp.stdout is version('15', '>=')
+
+  - name: Test that same row filter won't cause any changes, with all columns
+    when: postgres_version_resp.stdout is version('15', '>=')
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: test_pub3_rowfilter
+      columns: "{{ {test_table1: [], test_table3: []} }}"
+      rowfilters: "{{ {test_table1: '(id > 5)'} }}"
+
+  - assert:
+      that:
+        - result is not changed
+        - result.queries == []
+    when: postgres_version_resp.stdout is version('15', '>=')
+
   always:
   ###########
   # Clean up:
