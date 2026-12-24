@@ -1,0 +1,4 @@
+bugfixes:
+  - postgresql_publication - fixed a ``KeyError`` when ``rowfilters`` added a row filter to a table already published without one. (https://github.com/ansible-collections/community.postgresql/pull/1101)
+  - postgresql_publication - fixed an added or removed row filter being ignored for a publication managed with ``columns``, and any row filter change being ignored for a table with an empty column list. When ``rowfilters`` is set, a filter not listed in it is now removed from a published table, as with ``tables``. (https://github.com/ansible-collections/community.postgresql/pull/1101)
+  - postgresql_publication - fixed a row filter rejected by the server leaving the table removed from the publication. (https://github.com/ansible-collections/community.postgresql/pull/1101)
