@@ -876,6 +876,88 @@
       that:
       - result.rowcount == 1
 
+  # Test that spaces after commas in publish are ignored, as PostgreSQL does
+  - name: postgresql_publication - add an operation, with a space after the comma, check_mode
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish: 'delete, update'
+      trust_input: false
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["ALTER PUBLICATION \"{{ test_pub }}\" SET (publish = 'delete, update')"]
+
+  - name: postgresql_publication - check the published operations
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT pubinsert, pubupdate, pubdelete FROM pg_publication WHERE pubname = '{{ test_pub }}'
+
+  - assert:
+      that:
+      - result.query_result[0]['pubinsert'] == false
+      - result.query_result[0]['pubupdate'] == false
+      - result.query_result[0]['pubdelete'] == true
+
+  - name: postgresql_publication - add an operation, with a space after the comma
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish: 'delete, update'
+      trust_input: false
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["ALTER PUBLICATION \"{{ test_pub }}\" SET (publish = 'delete, update')"]
+
+  - name: postgresql_publication - check the published operations
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      query: SELECT pubinsert, pubupdate, pubdelete FROM pg_publication WHERE pubname = '{{ test_pub }}'
+
+  - assert:
+      that:
+      - result.query_result[0]['pubinsert'] == false
+      - result.query_result[0]['pubupdate'] == true
+      - result.query_result[0]['pubdelete'] == true
+
+  - name: postgresql_publication - set the same operations again
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish: 'delete, update'
+      trust_input: false
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
+  - name: postgresql_publication - set the same operations in another spelling
+    <<: *task_parameters
+    postgresql_publication:
+      <<: *pg_parameters
+      name: '{{ test_pub }}'
+      parameters:
+        publish: 'UPDATE,Delete'
+      trust_input: false
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+
   # Test publication with specific columns
 
   # Test
