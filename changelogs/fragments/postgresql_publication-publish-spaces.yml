@@ -1,2 +1,2 @@
 bugfixes:
-  - postgresql_publication - fixed a ``publish`` parameter with spaces after the commas or in uppercase, for example ``insert, update``, being compared wrongly when updating a publication. The missing operations were not added, or a change was reported on every run.
+  - postgresql_publication - fixed a ``publish`` parameter with spaces after the commas or in uppercase, for example ``insert, update``, being compared wrongly when updating a publication. The missing operations were not added, or a change was reported on every run (https://github.com/ansible-collections/community.postgresql/pull/1102).
