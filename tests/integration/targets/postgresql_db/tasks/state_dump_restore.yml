@@ -93,6 +93,42 @@
   command: file {{ db_file_name }}
   register: result
 
+# Writing to /dev/full fails with "No space left on device". The dump is
+# small, so the compressor fails only after pg_dump has finished.
+- name: state dump/restore - test that an error of the compressor is reported
+  when: file is search('[.](gz|bz2|xz)$')
+  block:
+  - name: state dump/restore - create a link to a full device
+    become: true
+    become_user: "{{ pg_user }}"
+    file:
+      src: /dev/full
+      dest: "{{ tmp_dir }}/full_{{ file }}"
+      state: link
+
+  - name: state dump/restore - dump to the full device (expect failure)
+    become: true
+    become_user: "{{ pg_user }}"
+    postgresql_db:
+      name: "{{ db_name }}"
+      target: "{{ tmp_dir }}/full_{{ file }}"
+      login_user: "{{ pg_user }}"
+      state: dump
+    register: result
+    ignore_errors: true
+
+  - name: state dump/restore - assert the dump failed
+    assert:
+      that:
+      - result is failed
+      - result.rc != 0
+      - result.msg is search('No space left on device')
+
+  - name: state dump/restore - remove the link
+    file:
+      path: "{{ tmp_dir }}/full_{{ file }}"
+      state: absent
+
 - name: state dump/restore - remove database for restore
   postgresql_db:
     name: "{{ db_name }}"

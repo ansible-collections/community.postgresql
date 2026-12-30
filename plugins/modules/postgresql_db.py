@@ -577,9 +577,11 @@ def db_dump(module, target, target_opts="",
         # Use a fifo to be notified of an error in pg_dump
         # Using shell pipe has no way to return the code of the first command
         # in a portable way.
+        # The compressor runs in the background, so wait for it to be
+        # notified of its errors too, for example when the disk is full.
         fifo = os.path.join(module.tmpdir, 'pg_fifo')
         os.mkfifo(fifo)
-        cmd = '{1} <{3} > {2} & {0} >{3}'.format(cmd, comp_prog_path, shlex_quote(target), fifo)
+        cmd = '{1} <{3} > {2} & {0} >{3} && wait $!'.format(cmd, comp_prog_path, shlex_quote(target), fifo)
     else:
         if ' --format=d' in cmd:
             cmd = '{0} -f {1}'.format(cmd, shlex_quote(target))

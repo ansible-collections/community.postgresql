@@ -8,6 +8,7 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import shlex
+import subprocess
 import sys
 
 import pytest
@@ -163,6 +164,32 @@ def test_db_restore_compressed_missing_dump(mocker, tmp_path):
     assert rc == 1
     assert "missing.sql.gz" in stderr
     assert popen_mock.call_count == 0
+
+
+@pytest.mark.parametrize("dump_rc, compressor_rc, expected_rc", [(0, 0, 0), (0, 1, 1), (3, 0, 3), (3, 1, 3)])
+def test_db_dump_compressed_return_code(mocker, tmp_path, dump_rc, compressor_rc, expected_rc):
+    # Run the generated command with a real shell. The gzip stub reads the
+    # whole dump before it exits, so pg_dump never gets SIGPIPE.
+    stubs = {
+        "pg_dump": "echo 'SELECT 1;'\nexit {0}".format(dump_rc),
+        "gzip": "cat\nexit {0}".format(compressor_rc),
+    }
+    for name, body in stubs.items():
+        stub = tmp_path / name
+        stub.write_text(u"#!/bin/sh\n{0}\n".format(body))
+        stub.chmod(0o755)
+
+    module = mocker.MagicMock()
+    module.tmpdir = str(tmp_path)
+    module.get_bin_path.side_effect = lambda name, required=False: str(tmp_path / name) if name in stubs else None
+    module.run_command.side_effect = lambda cmd, **kwargs: (subprocess.call(cmd, shell=True), "", "")
+
+    target = tmp_path / "dump.sql.gz"
+    rc = postgresql_db.db_dump(module, str(target), db="test")[0]
+    assert rc == expected_rc
+    if dump_rc == 0:
+        # The compressor is not waited for after an error of pg_dump
+        assert target.read_bytes() == b"SELECT 1;\n"
 
 
 def test_db_restore_sql_quotes_target(mocker):
