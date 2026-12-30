@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_db - with ``state=dump`` and a ``.gz``, ``.bz2`` or ``.xz`` target, the module now fails when the compressor fails, for example because the disk is full. Before, it could report success for a truncated dump (https://github.com/ansible-collections/community.postgresql/pull/1104).
