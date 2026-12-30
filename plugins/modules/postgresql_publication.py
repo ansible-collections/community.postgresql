@@ -682,9 +682,10 @@ class PgPublication():
                         # 'publish' value can be only a string with comma-separated items
                         # of allowed DML operations like 'insert,update' or
                         # 'insert,update,delete', etc.
+                        # PostgreSQL ignores spaces around the items and their case.
                         # Make dictionary to compare with current attrs later:
                         val_dict = self.attrs['parameters']['publish'].copy()
-                        val_list = val.split(',')
+                        val_list = [v.strip().lower() for v in val.split(',')]
                         for v in val_dict:
                             if v in val_list:
                                 val_dict[v] = True
