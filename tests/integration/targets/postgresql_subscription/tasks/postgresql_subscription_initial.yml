@@ -54,7 +54,7 @@
       - result.final_state.owner == pg_user
       - result.final_state.enabled == true
       - result.final_state.publications[0] == test_pub
-      - result.final_state.synccommit == true
+      - result.final_state.synccommit == false
       - result.final_state.slotname == test_subscription
       - result.final_state.conninfo.dbname == test_db
       - result.final_state.conninfo.host == '127.0.0.1'
@@ -547,6 +547,112 @@
       - result.final_state == result.initial_state
       - result.final_state.enabled == true
       - result.final_state.synccommit == true
+
+  - name: Change only synchronous_commit in check mode
+    <<: *task_parameters
+    postgresql_subscription:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      name: '{{ test_subscription }}'
+      subsparams:
+        synchronous_commit: remote_apply
+      trust_input: false
+    check_mode: true
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["ALTER SUBSCRIPTION \"{{ test_subscription }}\" SET (synchronous_commit = remote_apply)"]
+      - result.final_state.synccommit == true
+
+  - name: Check
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      query: "SELECT subenabled, subsynccommit FROM pg_subscription WHERE subname = '{{ test_subscription }}'"
+
+  - assert:
+      that:
+      - result.query_result[0]['subenabled'] == true
+      - result.query_result[0]['subsynccommit'] == 'true'
+
+  - name: Change only synchronous_commit
+    <<: *task_parameters
+    postgresql_subscription:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      name: '{{ test_subscription }}'
+      subsparams:
+        synchronous_commit: remote_apply
+      trust_input: false
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["ALTER SUBSCRIPTION \"{{ test_subscription }}\" SET (synchronous_commit = remote_apply)"]
+      - result.final_state.enabled == true
+      - result.final_state.synccommit == 'remote_apply'
+
+  - name: Check
+    <<: *task_parameters
+    postgresql_query:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      query: "SELECT subenabled, subsynccommit FROM pg_subscription WHERE subname = '{{ test_subscription }}'"
+
+  - assert:
+      that:
+      - result.query_result[0]['subenabled'] == true
+      - result.query_result[0]['subsynccommit'] == 'remote_apply'
+
+  - name: Change only synchronous_commit to the same value again
+    <<: *task_parameters
+    postgresql_subscription:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      name: '{{ test_subscription }}'
+      subsparams:
+        synchronous_commit: remote_apply
+      trust_input: false
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
+      - result.final_state == result.initial_state
+
+  - name: Turn synchronous_commit off while the subscription is enabled
+    <<: *task_parameters
+    postgresql_subscription:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      name: '{{ test_subscription }}'
+      subsparams:
+        synchronous_commit: false
+      trust_input: false
+
+  - assert:
+      that:
+      - result is changed
+      - result.queries == ["ALTER SUBSCRIPTION \"{{ test_subscription }}\" SET (synchronous_commit = false)"]
+      - result.final_state.enabled == true
+      - result.final_state.synccommit == false
+
+  - name: Turn synchronous_commit off again
+    <<: *task_parameters
+    postgresql_subscription:
+      <<: *pg_parameters
+      login_port: '{{ replica_port }}'
+      name: '{{ test_subscription }}'
+      subsparams:
+        synchronous_commit: false
+      trust_input: false
+
+  - assert:
+      that:
+      - result is not changed
+      - result.queries == []
 
   ##########################
   # Test change publications

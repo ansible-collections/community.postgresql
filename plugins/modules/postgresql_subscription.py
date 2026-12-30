@@ -203,12 +203,18 @@ queries:
   type: str
   sample: [ 'DROP SUBSCRIPTION "mysubscription"' ]
 initial_state:
-  description: Subscription configuration at the beginning of runtime.
+  description:
+  - Subscription configuration at the beginning of runtime.
+  - C(synccommit) is C(true) or C(false) when C(synchronous_commit) is on or off,
+    any other value, for example C(remote_apply), is returned as a string.
   returned: success
   type: dict
   sample: {"conninfo": {}, "enabled": true, "owner": "postgres", "slotname": "test", "synccommit": true}
 final_state:
-  description: Subscription configuration at the end of runtime.
+  description:
+  - Subscription configuration at the end of runtime.
+  - C(synccommit) is C(true) or C(false) when C(synchronous_commit) is on or off,
+    any other value, for example C(remote_apply), is returned as a string.
   returned: success
   type: dict
   sample: {"conninfo": {}, "enabled": true, "owner": "postgres", "slotname": "test", "synccommit": true}
@@ -217,6 +223,7 @@ final_state:
 from copy import deepcopy
 
 from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils.parsing.convert_bool import boolean
 from ansible_collections.community.postgresql.plugins.module_utils.database import (
     check_input,
     pg_quote_name,
@@ -293,6 +300,25 @@ def cast_connparams(connparams_dict):
     return connparams_dict
 
 
+def normalize_synccommit(value):
+    """Normalize a synchronous_commit value to make it comparable.
+
+    PostgreSQL stores the value of the subscription parameter as it was
+    written, so 'on', 'true', 'yes' and '1' all mean the same.
+
+    Args:
+        value (str or bool): Value passed by the user or read from the server.
+
+    Returns:
+        True or False for any spelling of on or off, otherwise
+        the value as a lowercase string, for example 'remote_apply'.
+    """
+    try:
+        return boolean(value)
+    except TypeError:
+        return str(value).lower()
+
+
 class PgSubscription():
     """Class to work with PostgreSQL subscription.
 
@@ -354,7 +380,9 @@ class PgSubscription():
 
         self.attrs['owner'] = subscr_info.get('rolname')
         self.attrs['enabled'] = subscr_info.get('subenabled')
-        self.attrs['synccommit'] = subscr_info.get('subenabled')
+        # The column is missing if the role is not allowed to read it
+        if subscr_info.get('subsynccommit') is not None:
+            self.attrs['synccommit'] = normalize_synccommit(subscr_info['subsynccommit'])
         self.attrs['slotname'] = subscr_info.get('subslotname')
         self.attrs['publications'] = subscr_info.get('subpublications')
         if subscr_info.get('comment') is not None:
@@ -436,10 +464,11 @@ class PgSubscription():
                         changed = self.enable(enabled=True, check_mode=check_mode)
 
                 elif param == 'synchronous_commit':
-                    if self.attrs['synccommit'] is True and value is False:
-                        params_to_update.append("%s = false" % param)
-                    elif self.attrs['synccommit'] is False and value is True:
-                        params_to_update.append("%s = true" % param)
+                    if self.attrs['synccommit'] is None:
+                        self.module.warn("'synchronous_commit' is ignored because pg_subscription.subsynccommit "
+                                         "is not accessible in your instance.")
+                    elif self.attrs['synccommit'] != normalize_synccommit(value):
+                        params_to_update.append(convert_subscr_params({param: value}))
 
                 elif param == 'slot_name':
                     if self.attrs['slotname'] and self.attrs['slotname'] != value:
