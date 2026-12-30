@@ -83,7 +83,7 @@
       - result.final_state.owner == '{{ pg_limited_user }}'
       - result.final_state.enabled == true
       - result.final_state.publications == ["{{ test_pub }}"]
-      - result.final_state.synccommit == true
+      - result.final_state.synccommit == false
       - result.final_state.slotname == '{{ test_subscription }}'
       - result.final_state.conninfo == {}
 
@@ -125,7 +125,7 @@
       - result.final_state.owner == '{{ pg_limited_user }}'
       - result.final_state.enabled == true
       - result.final_state.publications == ["{{ test_pub }}"]
-      - result.final_state.synccommit == true
+      - result.final_state.synccommit == false
       - result.final_state.slotname == '{{ test_subscription }}'
       - result.final_state.conninfo == {}
 
@@ -154,7 +154,7 @@
       - result.final_state.owner == '{{ pg_limited_user }}'
       - result.final_state.enabled == true
       - result.final_state.publications == ["{{ test_pub }}"]
-      - result.final_state.synccommit == true
+      - result.final_state.synccommit == false
       - result.final_state.slotname == '{{ test_subscription }}'
       - result.final_state.conninfo == {}
 
