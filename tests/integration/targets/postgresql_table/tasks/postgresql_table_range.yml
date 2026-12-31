@@ -1,0 +1,171 @@
+- name: Choose a disposable schema for range tests
+  ansible.builtin.set_fact:
+    range_test_schema: "range_test_{{ 2147483647 | random }}"
+
+- name: Test range partitioned parents
+  become: true
+  become_user: "{{ pg_user }}"
+  module_defaults:
+    community.postgresql.postgresql_table:
+      login_user: "{{ pg_user }}"
+      login_db: postgres
+      table: "{{ range_test_schema }}.range_events"
+    community.postgresql.postgresql_query:
+      login_user: "{{ pg_user }}"
+      login_db: postgres
+  block:
+    - name: Create a fresh schema and fail on collision
+      community.postgresql.postgresql_query:
+        query: "CREATE SCHEMA {{ range_test_schema }}"
+      register: range_schema_creation
+
+    - name: Require both partition options
+      community.postgresql.postgresql_table:
+        partition_by: range
+      register: result
+      ignore_errors: true
+
+    - ansible.builtin.assert:
+        that:
+          - result is failed
+          - "'partition_on' in result.msg"
+
+    - name: Preview parent creation
+      community.postgresql.postgresql_table: &parent
+        tablespace: pg_default
+        columns:
+          - '"Event Day" date'
+          - '"a""b" integer'
+        partition_by: range
+        partition_on: ['Event Day', 'a"b']
+      check_mode: true
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.queries | length == 1
+
+    - name: Check rollback
+      community.postgresql.postgresql_query:
+        query: SELECT to_regclass('{{ range_test_schema }}.range_events') IS NULL AS missing
+      register: result
+
+    - ansible.builtin.assert:
+        that: result.query_result[0].missing
+
+    - name: Create parent
+      community.postgresql.postgresql_table: *parent
+      register: result
+
+    - ansible.builtin.assert:
+        that: result is changed
+
+    - name: Repeat parent creation
+      community.postgresql.postgresql_table: *parent
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.queries == []
+
+    - name: Reject reversed keys
+      community.postgresql.postgresql_table:
+        partition_by: range
+        partition_on: ['a"b', 'Event Day']
+      register: result
+      ignore_errors: true
+
+    - ansible.builtin.assert:
+        that:
+          - result is failed
+          - "'not RANGE partitioned' in result.msg"
+
+    - name: Verify the original range key
+      community.postgresql.postgresql_query:
+        query: SELECT pg_get_partkeydef('{{ range_test_schema }}.range_events'::regclass) AS key_def
+      register: result
+
+    - ansible.builtin.assert:
+        that:
+          - result.query_result[0].key_def == 'RANGE ("Event Day", "a""b")'
+
+    - name: Drop the parent
+      community.postgresql.postgresql_table:
+        state: absent
+      register: result
+
+    - ansible.builtin.assert:
+        that: result is changed
+
+    - name: Verify removal
+      community.postgresql.postgresql_query:
+        query: SELECT to_regclass('{{ range_test_schema }}.range_events') IS NULL AS missing
+      register: result
+
+    - ansible.builtin.assert:
+        that: result.query_result[0].missing
+
+    - name: Create a LIST parent with the same key
+      community.postgresql.postgresql_query:
+        query: CREATE TABLE {{ range_test_schema }}.range_events (id integer) PARTITION BY LIST (id)
+
+    - name: Reject a different strategy in check mode
+      community.postgresql.postgresql_table:
+        partition_by: range
+        partition_on: [id]
+      check_mode: true
+      register: result
+      ignore_errors: true
+
+    - ansible.builtin.assert:
+        that:
+          - result is failed
+          - "'not RANGE partitioned' in result.msg"
+
+    - name: Verify the LIST key is unchanged
+      community.postgresql.postgresql_query:
+        query: SELECT pg_get_partkeydef('{{ range_test_schema }}.range_events'::regclass) AS key_def
+      register: result
+
+    - ansible.builtin.assert:
+        that: result.query_result[0].key_def == 'LIST (id)'
+
+    - name: Remove LIST parent
+      community.postgresql.postgresql_table:
+        state: absent
+
+    - name: Create an ordinary table containing data
+      community.postgresql.postgresql_query:
+        query: CREATE TABLE {{ range_test_schema }}.range_events AS SELECT 42 AS id
+
+    - name: Reject conversion of an ordinary table
+      community.postgresql.postgresql_table:
+        partition_by: range
+        partition_on: [id]
+      register: result
+      ignore_errors: true
+
+    - ansible.builtin.assert:
+        that:
+          - result is failed
+          - "'not RANGE partitioned' in result.msg"
+
+    - name: Verify data survived
+      community.postgresql.postgresql_query:
+        query: SELECT id FROM {{ range_test_schema }}.range_events
+      register: result
+
+    - ansible.builtin.assert:
+        that: result.query_result[0].id == 42
+
+  always:
+    - name: Remove only the schema created by this run
+      community.postgresql.postgresql_query:
+        query: "DROP SCHEMA {{ range_test_schema }} CASCADE"
+      when:
+        - range_schema_creation is defined
+        - range_schema_creation is succeeded
+        - range_schema_creation is changed
+        - not ansible_check_mode
