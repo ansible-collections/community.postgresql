@@ -61,6 +61,24 @@ options:
     - Columns that are needed.
     type: list
     elements: str
+  partition_by:
+    description:
+    - Create a partitioned parent table using range partitioning on PostgreSQL 10 or later.
+    - Supply I(table) as C(schema.table) without SQL quoting.
+    - Requires I(partition_on). Incompatible with I(state=absent), I(truncate=true), I(like),
+      I(storage_params), and I(unlogged=true).
+    - An existing table must already use the requested strategy and ordered key columns.
+      The module does not convert tables, change partition keys, or create child partitions.
+    type: str
+    choices: [ range ]
+    version_added: '5.2.0'
+  partition_on:
+    description:
+    - Ordered list of partition key column names. Requires I(partition_by).
+    - Supply literal names of at most 63 UTF-8 bytes with exact case, without SQL quoting, expressions or sort options.
+    type: list
+    elements: str
+    version_added: '5.2.0'
   truncate:
     description:
     - Truncate a table. Mutually exclusive with I(tablespace), I(owner), I(unlogged),
@@ -145,6 +163,16 @@ extends_documentation_fragment:
 '''
 
 EXAMPLES = r'''
+- name: Create a range-partitioned parent for events
+  community.postgresql.postgresql_table:
+    name: public.events
+    columns:
+    - occurred_on date not null
+    - payload text
+    partition_by: range
+    partition_on:
+    - occurred_on
+
 - name: Create tbl2 in the acme database with the DDL like tbl1 with testuser as an owner
   community.postgresql.postgresql_table:
     login_db: acme
@@ -258,6 +286,7 @@ from ansible_collections.community.postgresql.plugins.module_utils.postgres impo
     ensure_required_libs,
     exec_sql,
     get_conn_params,
+    get_server_version,
     pg_cursor_args,
     postgres_common_argument_spec,
 )
@@ -268,7 +297,8 @@ from ansible_collections.community.postgresql.plugins.module_utils.postgres impo
 
 
 class Table(object):
-    def __init__(self, name, module, cursor):
+    def __init__(self, name, module, cursor, partition_on=None):
+        self.partition_on = partition_on
         self.name = name
         self.module = module
         self.cursor = cursor
@@ -295,7 +325,7 @@ class Table(object):
             schema = 'public'
             tblname = self.name
 
-        query = ("SELECT t.tableowner, t.tablespace, c.reloptions, c.relpersistence "
+        query = ("SELECT c.oid, t.tableowner, t.tablespace, c.reloptions, c.relpersistence "
                  "FROM pg_tables AS t "
                  "INNER JOIN pg_class AS c ON  c.relname = t.tablename "
                  "INNER JOIN pg_namespace AS n ON t.schemaname = n.nspname AND c.relnamespace = n.oid "
@@ -305,6 +335,7 @@ class Table(object):
                        add_to_executed=False)
         if res:
             self.exists = True
+            self.oid = res[0]["oid"]
             self.info = dict(
                 owner=res[0]["tableowner"],
                 tblspace=res[0]["tablespace"] if res[0]["tablespace"] else '',
@@ -316,6 +347,16 @@ class Table(object):
         else:
             self.exists = False
             return False
+
+    def check_range_key(self):
+        query = ("SELECT a.attname FROM pg_catalog.pg_partitioned_table AS p "
+                 "CROSS JOIN pg_catalog.unnest(p.partattrs) WITH ORDINALITY AS k(attnum, pos) "
+                 "LEFT JOIN pg_catalog.pg_attribute AS a "
+                 "ON a.attrelid = p.partrelid AND a.attnum = k.attnum "
+                 "WHERE p.partrelid = %s AND p.partstrat = 'r' ORDER BY k.pos")
+        rows = exec_sql(self, query, query_params=(self.oid,), add_to_executed=False)
+        if [row['attname'] for row in rows] != self.partition_on:
+            self.module.fail_json(msg="%s is not RANGE partitioned on the requested columns in the specified order" % self.name)
 
     def create(self, columns='', params='', tblspace='',
                unlogged=None, owner=''):
@@ -337,9 +378,13 @@ class Table(object):
         changed = False
 
         if self.exists:
-            if tblspace == 'pg_default' and self.info['tblspace'] is None:
-                pass  # Because they have the same meaning
-            elif tblspace and self.info['tblspace'] != tblspace:
+            if self.partition_on:
+                self.check_range_key()
+
+            current_tblspace = self.info['tblspace']
+            if current_tblspace is None or (self.partition_on and not current_tblspace):
+                current_tblspace = 'pg_default'
+            if tblspace and current_tblspace != tblspace:
                 self.set_tblspace(tblspace)
                 changed = True
 
@@ -378,10 +423,13 @@ class Table(object):
         else:
             query += " ()"
 
+        if self.partition_on:
+            query += " PARTITION BY RANGE (%s)" % ', '.join(pg_quote_name(key) for key in self.partition_on)
+
         if params:
             query += " WITH (%s)" % params
 
-        if tblspace:
+        if tblspace and not (self.partition_on and tblspace == 'pg_default'):
             query += ' TABLESPACE %s' % pg_quote_name(tblspace)
 
         if exec_sql(self, query, return_bool=True):
@@ -490,6 +538,8 @@ def main():
         including=dict(type='str'),
         truncate=dict(type='bool', default=False),
         columns=dict(type='list', elements='str'),
+        partition_by=dict(type='str', choices=['range']),
+        partition_on=dict(type='list', elements='str'),
         storage_params=dict(type='list', elements='str'),
         session_role=dict(type='str'),
         cascade=dict(type='bool', default=False),
@@ -498,6 +548,7 @@ def main():
     module = AnsibleModule(
         argument_spec=argument_spec,
         supports_check_mode=True,
+        required_together=[('partition_by', 'partition_on')],
     )
 
     table = module.params['table']
@@ -513,6 +564,19 @@ def main():
     cascade = module.params['cascade']
     session_role = module.params['session_role']
     trust_input = module.params['trust_input']
+
+    partition_on = module.params['partition_on']
+    if module.params['partition_by']:
+        if not partition_on or any(not key.strip() or '\x00' in key for key in partition_on):
+            module.fail_json(msg="partition_on requires non-empty column names")
+        if any(len(key.encode('utf-8')) > 63 for key in partition_on):
+            module.fail_json(msg="partition_on requires column names of at most 63 UTF-8 bytes")
+        if len(set(partition_on)) != len(partition_on):
+            module.fail_json(msg="partition_on requires distinct column names")
+        if state == 'absent' or truncate or like or storage_params or unlogged:
+            module.fail_json(msg="partition_by is incompatible with state=absent, truncate=true, like, storage_params or unlogged=true")
+        if table.count('.') != 1 or not all(table.split('.')) or '"' in table:
+            module.fail_json(msg="partition_by requires a schema-qualified table name without SQL quoting")
 
     if not trust_input:
         # Check input for potentially dangerous elements:
@@ -542,6 +606,8 @@ def main():
     ensure_required_libs(module)
     conn_params = get_conn_params(module, module.params)
     db_connection, dummy = connect_to_db(module, conn_params, autocommit=False)
+    if partition_on and get_server_version(db_connection) < 100000:
+        module.fail_json(msg="partition_by requires PostgreSQL 10 or later")
     cursor = db_connection.cursor(**pg_cursor_args)
 
     if storage_params:
@@ -552,7 +618,7 @@ def main():
 
     ##############
     # Do main job:
-    table_obj = Table(table, module, cursor)
+    table_obj = Table(table, module, cursor, partition_on)
 
     # Set default returned values:
     changed = False

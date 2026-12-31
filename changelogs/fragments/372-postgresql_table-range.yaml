@@ -1,0 +1,2 @@
+minor_changes:
+  - postgresql_table - add ``partition_by`` and ``partition_on`` to create RANGE partitioned parent tables and verify their ordered key columns (https://github.com/ansible-collections/community.postgresql/issues/372).

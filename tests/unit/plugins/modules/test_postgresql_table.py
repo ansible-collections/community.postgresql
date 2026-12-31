@@ -21,6 +21,7 @@ def make_table(mocker, relpersistence=None):
     rows = []
     if relpersistence is not None:
         rows = [{
+            'oid': 42,
             'tableowner': 'alice',
             'tablespace': None,
             'reloptions': None,
@@ -100,6 +101,8 @@ def run_main_with_params(mocker, **params):
         'storage_params': None,
         'truncate': False,
         'columns': None,
+        'partition_on': None,
+        'partition_by': None,
         'cascade': False,
         'session_role': None,
         'trust_input': True,
@@ -126,3 +129,54 @@ def test_absent_is_mutually_exclusive_with_unlogged(mocker, unlogged):
 def test_truncate_is_mutually_exclusive_with_unlogged(mocker, unlogged):
     msg = run_main_with_params(mocker, truncate=True, unlogged=unlogged)
     assert 'truncate is mutually exclusive with' in msg
+
+
+@pytest.mark.parametrize('options', [
+    {'state': 'absent'}, {'truncate': True}, {'like': 'source'},
+    {'storage_params': ['fillfactor=90']}, {'unlogged': True},
+])
+def test_partition_conflicts(mocker, options):
+    msg = run_main_with_params(mocker, partition_by='range', partition_on=['id'], **options)
+    assert 'partition_by is incompatible' in msg
+
+
+@pytest.mark.parametrize('keys', [[], [''], ['  '], ['a\x00b'], ['id', 'id'], ['x' * 64], [u'\u00e9' * 32]])
+def test_invalid_partition_keys(mocker, keys):
+    msg = run_main_with_params(mocker, partition_by='range', partition_on=keys)
+    assert 'partition_on requires' in msg
+
+
+@pytest.mark.parametrize('name', ['events', '.events', 'app.', '"app.events"'])
+def test_range_requires_schema(mocker, name):
+    msg = run_main_with_params(mocker, table=name, partition_by='range', partition_on=['id'])
+    assert 'schema-qualified' in msg
+
+
+def test_create_range_parent(mocker):
+    table, exec_sql = make_table(mocker)
+    table.partition_on = ['a.b', 'x"); DROP TABLE other; --']
+    assert table.create(columns='LIKE source', tblspace='fast') is True
+    exec_sql.assert_called_once_with(
+        table, 'CREATE TABLE "test_table" (LIKE source) PARTITION BY RANGE ("a.b", "x""); DROP TABLE other; --") TABLESPACE "fast"',
+        return_bool=True)
+
+
+@pytest.mark.parametrize('tablespace', ['', 'pg_default'])
+def test_matching_range_parent(mocker, tablespace):
+    table, exec_sql = make_table(mocker, 'p')
+    table.partition_on = ['day', 'id']
+    exec_sql.return_value = [{'attname': 'day'}, {'attname': 'id'}]
+    assert table.create(tblspace=tablespace) is False
+    assert exec_sql.call_count == 1
+    assert exec_sql.call_args[1] == {'query_params': (42,), 'add_to_executed': False}
+
+
+@pytest.mark.parametrize('keys', [[], ['id'], ['id', 'day'], ['day', None, 'id']])
+def test_incompatible_range_parent_before_owner_change(mocker, keys):
+    table, exec_sql = make_table(mocker, 'p')
+    table.partition_on = ['day', 'id']
+    table.module.fail_json.side_effect = FailJson
+    exec_sql.return_value = [{'attname': key} for key in keys]
+    with pytest.raises(FailJson):
+        table.create(owner='bob')
+    assert exec_sql.call_count == 1
