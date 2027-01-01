@@ -367,9 +367,11 @@ class PgOwnership(object):
     def __is_owner(self):
         """Return True if self.role is the current object owner."""
         if self.obj_type == 'table':
-            query = ("SELECT 1 FROM pg_tables "
-                     "WHERE tablename = %(obj_name)s "
-                     "AND tableowner = %(role)s")
+            query = ("SELECT 1 FROM pg_catalog.pg_class AS c "
+                     "JOIN pg_catalog.pg_roles AS r ON c.relowner = r.oid "
+                     "WHERE c.relkind IN ('r', 'p') "
+                     "AND c.oid = pg_catalog.to_regclass(%(obj_name)s) "
+                     "AND r.rolname = %(role)s")
 
         elif self.obj_type == 'database':
             query = ("SELECT 1 FROM pg_database AS d "
@@ -502,6 +504,9 @@ class PgOwnership(object):
 
         if self.obj_type in ('function', 'aggregate', 'procedure', 'routine'):
             query_params = {'obj_name': self.obj_name.split('(')[0], 'role': self.role}
+        elif self.obj_type == 'table':
+            # Resolve the same quoted relation that ALTER TABLE addresses.
+            query_params = {'obj_name': pg_quote_identifier(self.obj_name, 'table'), 'role': self.role}
         else:
             query_params = {'obj_name': self.obj_name, 'role': self.role}
 

@@ -692,6 +692,96 @@
     that:
     - result.rowcount == 1
 
+# A matching owner for a same-named table in another schema must not
+# prevent the requested table from being updated.
+- name: Create same-named tables in two schemas with different owners
+  become_user: '{{ pg_user }}'
+  become: true
+  postgresql_query:
+    login_db: acme
+    login_user: '{{ pg_user }}'
+    query:
+      - CREATE SCHEMA owner_shadow
+      - CREATE TABLE public.owner_overlap (id int)
+      - CREATE TABLE owner_shadow.owner_overlap (id int)
+      - ALTER TABLE public.owner_overlap OWNER TO alice
+      - ALTER TABLE owner_shadow.owner_overlap OWNER TO bob
+
+- name: Check ownership change for the table resolved by the default search path
+  become_user: '{{ pg_user }}'
+  become: true
+  postgresql_owner:
+    login_user: '{{ pg_user }}'
+    login_db: acme
+    new_owner: bob
+    obj_name: owner_overlap
+    obj_type: table
+  check_mode: true
+  register: result
+
+- assert:
+    that:
+      - result is changed
+
+- name: Verify check mode did not change the public table
+  become_user: '{{ pg_user }}'
+  become: true
+  postgresql_query:
+    login_db: acme
+    login_user: '{{ pg_user }}'
+    query: SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'owner_overlap'
+  register: result
+
+- assert:
+    that:
+      - result.query_result[0].tableowner == 'alice'
+
+- name: Change ownership of the public table, not another schema's table
+  become_user: '{{ pg_user }}'
+  become: true
+  postgresql_owner:
+    login_user: '{{ pg_user }}'
+    login_db: acme
+    new_owner: bob
+    obj_name: owner_overlap
+    obj_type: table
+  register: result
+
+- assert:
+    that:
+      - result is changed
+
+- name: A schema-qualified reference to the same table is idempotent
+  become_user: '{{ pg_user }}'
+  become: true
+  postgresql_owner:
+    login_user: '{{ pg_user }}'
+    login_db: acme
+    new_owner: bob
+    obj_name: public.owner_overlap
+    obj_type: table
+  register: result
+
+- assert:
+    that:
+      - result is not changed
+
+- name: Verify both tables have the requested owner
+  become_user: '{{ pg_user }}'
+  become: true
+  postgresql_query:
+    login_db: acme
+    login_user: '{{ pg_user }}'
+    query: >-
+      SELECT tableowner FROM pg_tables
+      WHERE schemaname IN ('public', 'owner_shadow') AND tablename = 'owner_overlap'
+  register: result
+
+- assert:
+    that:
+      - result.rowcount == 2
+      - result.query_result | map(attribute='tableowner') | unique | list == ['bob']
+
 # Test obj_type: sequence
 
 - name: postgresql_owner - set sequence owner in check_mode
