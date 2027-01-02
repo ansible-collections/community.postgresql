@@ -38,6 +38,10 @@ def make_sequence(mocker, **params):
 @pytest.mark.parametrize('params, expected', [
     ({},
      'CREATE SEQUENCE "public"."test_seq"'),
+    ({'increment': 0},
+     'CREATE SEQUENCE "public"."test_seq" INCREMENT BY 0'),
+    ({'cache': 0},
+     'CREATE SEQUENCE "public"."test_seq" CACHE 0'),
     ({'increment': -1, 'minvalue': 1, 'maxvalue': 1000, 'start': 101, 'cycle': True},
      'CREATE SEQUENCE "public"."test_seq" INCREMENT BY -1 MINVALUE 1 MAXVALUE 1000 START WITH 101 CYCLE'),
     ({'minvalue': 0, 'start': 0},

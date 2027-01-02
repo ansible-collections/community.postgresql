@@ -1,0 +1,2 @@
+bugfixes:
+  - postgresql_sequence - pass explicit zero values for ``increment`` and ``cache`` to PostgreSQL when creating a sequence so that invalid values are rejected instead of silently using defaults.

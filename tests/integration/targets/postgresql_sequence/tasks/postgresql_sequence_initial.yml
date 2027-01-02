@@ -263,6 +263,30 @@
 
 ####################
 # Test: create sequences with minvalue, maxvalue and start set to 0
+- name: postgresql_sequence - reject zero increment and cache values
+  become_user: "{{ pg_user }}"
+  become: true
+  postgresql_sequence:
+    login_db: "{{ db_name }}"
+    login_user: "{{ pg_user }}"
+    name: "foobar_invalid_{{ option }}"
+    increment: "{{ 0 if option == 'increment' else omit }}"
+    cache: "{{ 0 if option == 'cache' else omit }}"
+  loop:
+    - increment
+    - cache
+  loop_control:
+    loop_var: option
+  register: result
+  ignore_errors: true
+
+- name: postgresql_sequence - check PostgreSQL rejected each invalid value
+  assert:
+    that:
+      - item is failed
+      - item.msg is search(item.option | upper)
+  loop: "{{ result.results }}"
+
 - name: postgresql_sequence - create a sequence called foobar_zero, starting at 0
   become_user: "{{ pg_user }}"
   become: true

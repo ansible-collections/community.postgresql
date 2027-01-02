@@ -419,7 +419,7 @@ class Sequence(object):
         if self.module.params.get('data_type'):
             query.append('AS %s' % self.module.params['data_type'])
 
-        if self.module.params.get('increment'):
+        if self.module.params.get('increment') is not None:
             query.append('INCREMENT BY %s' % self.module.params['increment'])
 
         if self.module.params.get('minvalue') is not None:
@@ -431,7 +431,7 @@ class Sequence(object):
         if self.module.params.get('start') is not None:
             query.append('START WITH %s' % self.module.params['start'])
 
-        if self.module.params.get('cache'):
+        if self.module.params.get('cache') is not None:
             query.append('CACHE %s' % self.module.params['cache'])
 
         if self.module.params.get('cycle'):
